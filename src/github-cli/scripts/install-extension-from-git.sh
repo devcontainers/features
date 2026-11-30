@@ -28,6 +28,16 @@ extension_is_installed() {
 	[ -d "$(target_dir)" ]
 }
 
+extension_is_runnable() {
+	local entry_point
+	entry_point="$(target_dir)/${EXTENSION##*/}"
+	[ -f "${entry_point}" ] && [ -x "${entry_point}" ]
+}
+
+report_missing_entry_point() {
+	die "Cannot install extension '${EXTENSION}' from git: no executable '${EXTENSION##*/}' at the repository root. Git-based installation requires a runnable script extension. For precompiled extensions, use 'authOnSetup' with 'installExtensionsFromGit=false' to install through authenticated 'gh extension install'."
+}
+
 main() {
 	local extensions_root
 	local install_target
@@ -41,6 +51,7 @@ main() {
 	fi
 
 	if extension_is_installed; then
+		extension_is_runnable || report_missing_entry_point
 		echo "Extension '${EXTENSION}' is already installed. Skipping installation."
 		exit 0
 	fi
@@ -53,6 +64,11 @@ main() {
 		-c credential.helper= \
 		-c credential.helper='!gh auth git-credential' \
 		clone --depth 1 "https://github.com/${EXTENSION}.git" "${install_target}"
+
+	if ! extension_is_runnable; then
+		rm -rf "${install_target}"
+		report_missing_entry_point
+	fi
 }
 
 main "$@"

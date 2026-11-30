@@ -52,8 +52,16 @@
     "features": {
       "github-cli": {
         "version": "latest",
-        "extensions": "dlvhdr/gh-dash,github/gh-aw",
+        "extensions": "mislav/gh-branch",
         "installExtensionsFromGit": "true"
+      }
+    }
+  },
+  "install_extensions": {
+    "image": "ubuntu:noble",
+    "features": {
+      "github-cli": {
+        "extensions": "mislav/gh-branch"
       }
     }
   }

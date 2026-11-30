@@ -21,17 +21,17 @@
         "extensions": {
             "type": "string",
             "default": "",
-            "description": "Comma-separated list of GitHub CLI extensions to install (e.g. 'dlvhdr/gh-dash,github/gh-aw'). Requires either `authOnSetup` or `installExtensionsFromGit` to be true."
+            "description": "Comma-separated list of GitHub CLI extensions to install (e.g. 'mislav/gh-branch'). Uses `gh extension install` with a git fallback by default. Precompiled extensions require authenticated installation with `gh`."
         },
         "installExtensionsFromGit": {
             "type": "boolean",
             "default": false,
-            "description": "Install `extensions` by cloning their repositories directly instead of using `gh extension install`. Set this to true when `authOnSetup` is false and `extensions` are configured. When used together with `authOnSetup`, git-based installs happen during feature setup instead of waiting for login."
+            "description": "Install script extensions by cloning their repositories directly instead of using `gh extension install`. Requires an executable matching the repository name at its root. Installs during feature setup even when `authOnSetup` is enabled."
         },
         "authOnSetup": {
             "type": "boolean",
             "default": false,
-            "description": "Automatically authenticate with `gh auth login --with-token` when `GH_TOKEN` or `GITHUB_TOKEN` is available, otherwise start `gh auth login` on the first interactive shell if you are not already authenticated. If `extensions` are configured, this must be true unless `installExtensionsFromGit` is true."
+            "description": "Automatically authenticate with `gh auth login --with-token` when `GH_TOKEN` or `GITHUB_TOKEN` is available, otherwise start `gh auth login` on the first interactive shell if you are not already authenticated. Defers extension installation until authentication unless `installExtensionsFromGit` is true."
         }
     },
     "customizations": {

@@ -2,107 +2,104 @@
 
 set -euo pipefail
 
-TEST_ROOT=/tmp/github-cli-extension-auth-test
-BIN_DIR="${TEST_ROOT}/bin"
-HOME_DIR="${TEST_ROOT}/home"
-LOG_FILE="${TEST_ROOT}/log"
-STATE_FILE="${TEST_ROOT}/state"
-TOKEN_FILE="${TEST_ROOT}/token"
-INSTALLED_FILE="${TEST_ROOT}/installed"
+scripts_dir="${1:-/usr/local/share/github-cli}"
+auth_script="${2:-/usr/local/share/github-cli-auth-on-setup.sh}"
+test_root="$(mktemp -d)"
+trap 'chmod u+w "${test_root}/config"; rm -rf "${test_root}"' EXIT
+bin_dir="${test_root}/bin"
+home_dir="${test_root}/home"
+config_file="${test_root}/config/extensions.env"
+log_file="${home_dir}/log"
+marker_file="${home_dir}/.config/vscode-dev-containers/github-cli-auth-already-ran"
 
-resolve_target_username() {
-    local current_user
-    local possible_users
+mkdir -p "${bin_dir}" "${home_dir}" "${test_root}/config"
+printf 'EXTENSIONS=%q\n' 'dlvhdr/gh-dash,github/gh-aw' > "${config_file}"
+# Match the root-owned config directory that a runtime user cannot remove.
+chmod 555 "${test_root}/config"
+chmod 755 "${test_root}"
 
-    possible_users=("vscode" "node" "codespace" "ubuntu" "$(awk -v val=1000 -F ":" '$3==val{print $1}' /etc/passwd)")
-    for current_user in "${possible_users[@]}"; do
-        if [ -n "${current_user}" ] && id -u "${current_user}" > /dev/null 2>&1; then
-            echo "${current_user}"
-            return
-        fi
-    done
-
-    echo root
-}
-
-rm -rf "${TEST_ROOT}"
-mkdir -p "${BIN_DIR}" "${HOME_DIR}"
-
-cat > "${BIN_DIR}/gh" <<'EOF'
+cat > "${bin_dir}/gh" <<'STUB'
 #!/bin/bash
 set -euo pipefail
 
-TEST_ROOT=/tmp/github-cli-extension-auth-test
-LOG_FILE="${TEST_ROOT}/log"
-STATE_FILE="${TEST_ROOT}/state"
-TOKEN_FILE="${TEST_ROOT}/token"
-INSTALLED_FILE="${TEST_ROOT}/installed"
-
-command_name="${1:-}"
-subcommand_name="${2:-}"
-
-case "${command_name}:${subcommand_name}" in
+case "${1:-}:${2:-}" in
     auth:status)
-        [ -f "${STATE_FILE}" ]
+        [ -f "${HOME}/state" ]
         ;;
     auth:login)
-        if [ "${3:-}" = "--with-token" ]; then
-            cat > "${TOKEN_FILE}"
-            echo with-token >> "${LOG_FILE}"
-            touch "${STATE_FILE}"
-            exit 0
-        fi
-
-        echo interactive >> "${LOG_FILE}"
-        touch "${STATE_FILE}"
+        [ "${3:-}" = "--with-token" ]
+        cat > "${HOME}/token"
+        echo with-token >> "${HOME}/log"
+        touch "${HOME}/state"
         ;;
     extension:list)
-        if [ -f "${INSTALLED_FILE}" ]; then
-            while IFS= read -r extension; do
-                printf '%s\t%s\n' "${extension}" "stub"
-            done < "${INSTALLED_FILE}"
+        if [ -f "${HOME}/installed" ]; then
+            cat "${HOME}/installed"
         fi
         ;;
     extension:install)
-        extension="${3:-}"
-        [ -f "${STATE_FILE}" ]
-        echo "extension-install:${extension}" >> "${LOG_FILE}"
-        echo "${extension}" >> "${INSTALLED_FILE}"
-        mkdir -p "${HOME}/.local/share/gh/extensions/${extension##*/}"
+        [ -f "${HOME}/state" ]
+        [ ! -f "${HOME}/fail-install" ]
+        echo "extension-install:${3}" >> "${HOME}/log"
+        echo "${3}" >> "${HOME}/installed"
+        mkdir -p "${HOME}/.local/share/gh/extensions/${3##*/}"
         ;;
-    *)
-        exit 1
-        ;;
+    *) exit 1 ;;
 esac
-EOF
+STUB
 
-cat > "${BIN_DIR}/git" <<'EOF'
+cat > "${bin_dir}/git" <<'STUB'
 #!/bin/bash
-echo git-called >> /tmp/github-cli-extension-auth-test/log
+echo git-called >> "${HOME}/log"
 exit 99
-EOF
+STUB
+chmod +x "${bin_dir}/gh" "${bin_dir}/git"
 
-chmod +x "${BIN_DIR}/gh" "${BIN_DIR}/git"
+run_auth_hook() {
+    # shellcheck disable=SC2016 # These arguments are expanded by the child shell.
+    local hook_command=(env "PATH=${bin_dir}:${PATH}" "HOME=${home_dir}" "XDG_DATA_HOME=${home_dir}/.local/share" GH_TOKEN=test-token
+        bash -c 'source "$1"; DEFERRED_EXTENSIONS_ENV="$2"; DEFERRED_EXTENSIONS_SCRIPT="$3"; main' _
+        "${auth_script}" "${config_file}" "${scripts_dir}/install-extensions.sh")
+    if [ "$(id -u)" -eq 0 ]; then
+        su -s /bin/bash nobody -c "$(printf '%q ' "${hook_command[@]}")"
+    else
+        "${hook_command[@]}"
+    fi
+}
 
-target_username="$(resolve_target_username)"
-if [ "${target_username}" != "root" ]; then
-    chown -R "${target_username}:${target_username}" "${TEST_ROOT}"
-    su - "${target_username}" -c "PATH=${BIN_DIR}:\$PATH HOME=${HOME_DIR} GH_TOKEN=test-token /usr/local/share/github-cli-auth-on-setup.sh"
-else
-    PATH="${BIN_DIR}:${PATH}" \
-    HOME="${HOME_DIR}" \
-    GH_TOKEN=test-token \
-    /usr/local/share/github-cli-auth-on-setup.sh
+if [ "$(id -u)" -eq 0 ]; then
+    chown -R "$(id -u nobody):$(id -g nobody)" "${home_dir}"
 fi
 
-grep -Fxq 'with-token' "${LOG_FILE}"
-grep -Fxq 'extension-install:dlvhdr/gh-dash' "${LOG_FILE}"
-grep -Fxq 'extension-install:github/gh-aw' "${LOG_FILE}"
-grep -Fxq 'test-token' "${TOKEN_FILE}"
-test -d "${HOME_DIR}/.local/share/gh/extensions/gh-dash"
-test -d "${HOME_DIR}/.local/share/gh/extensions/gh-aw"
-test -f "${HOME_DIR}/.config/vscode-dev-containers/github-cli-auth-already-ran"
-if grep -Fxq 'git-called' "${LOG_FILE}"; then
-    echo "git fallback was used unexpectedly" >&2
+run_auth_hook
+grep -Fxq 'with-token' "${log_file}"
+grep -Fxq 'extension-install:dlvhdr/gh-dash' "${log_file}"
+grep -Fxq 'extension-install:github/gh-aw' "${log_file}"
+grep -Fxq 'test-token' "${home_dir}/token"
+test -f "${marker_file}"
+test -f "${config_file}"
+if grep -Fxq 'git-called' "${log_file}"; then
+    echo 'git fallback was used unexpectedly' >&2
     exit 1
 fi
+
+# A rebuild changes the config, but keeps the user's home and auth marker.
+printf 'EXTENSIONS=%q\n' 'dlvhdr/gh-dash,github/gh-aw,example/gh-added' > "${config_file}"
+touch "${home_dir}/fail-install"
+run_auth_hook
+if grep -Fxq 'extension-install:example/gh-added' "${log_file}"; then
+    echo 'Extension installation succeeded despite the simulated failure' >&2
+    exit 1
+fi
+
+# A failed install must remain pending and succeed on the next shell startup.
+rm "${home_dir}/fail-install"
+run_auth_hook
+grep -Fxq 'extension-install:example/gh-added' "${log_file}"
+test -d "${home_dir}/.local/share/gh/extensions/gh-added"
+test "$(grep -Fxc with-token "${log_file}")" -eq 1
+
+# An unchanged, non-removable config must not trigger installation on every shell.
+rm "${home_dir}/installed"
+run_auth_hook
+test "$(grep -c '^extension-install:' "${log_file}")" -eq 3

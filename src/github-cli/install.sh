@@ -19,16 +19,6 @@ readonly SCRIPTS_DIR="${SCRIPT_DIR}/scripts"
 # shellcheck source=./scripts/utils.sh
 source "${SCRIPTS_DIR}/utils.sh"
 
-has_unsupported_extensions_configuration() {
-    [ -n "${EXTENSIONS}" ] && ! is_true "${AUTH_ON_SETUP}" && ! is_true "${INSTALL_EXTENSIONS_FROM_GIT}"
-}
-
-validate_configuration() {
-    if has_unsupported_extensions_configuration; then
-        die "Unsupported extensions configuration. When 'extensions' is set, enable 'authOnSetup' to install after authentication or set 'installExtensionsFromGit' to true to clone extensions during feature setup."
-    fi
-}
-
 should_defer_extensions_until_auth() {
     [ -n "${EXTENSIONS}" ] && is_true "${AUTH_ON_SETUP}" && ! is_true "${INSTALL_EXTENSIONS_FROM_GIT}"
 }
@@ -55,8 +45,6 @@ main() {
 
     cleanup_apt_lists
     trap cleanup_apt_lists EXIT
-
-    validate_configuration
 
     if should_defer_extensions_until_auth; then
         DEFER_EXTENSIONS_UNTIL_AUTH=true

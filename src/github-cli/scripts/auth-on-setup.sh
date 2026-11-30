@@ -8,12 +8,20 @@ DEFERRED_EXTENSIONS_ENV=/usr/local/share/github-cli/extensions.env
 DEFERRED_EXTENSIONS_SCRIPT=/usr/local/share/github-cli/install-extensions.sh
 
 is_auth_setup_complete() {
-	[ -f "${MARKER_FILE}" ]
+	[ -f "${MARKER_FILE}" ] && [ "$(cat "${MARKER_FILE}")" = "$(deferred_extensions_fingerprint)" ]
+}
+
+deferred_extensions_fingerprint() {
+	if has_deferred_extensions; then
+		sha256sum "${DEFERRED_EXTENSIONS_ENV}" | cut -d ' ' -f 1
+	fi
 }
 
 mark_auth_setup_complete() {
 	mkdir -p "$(dirname "${MARKER_FILE}")"
-	touch "${MARKER_FILE}"
+	# The config may remain root-owned. Remember it so unchanged shells skip it,
+	# while a rebuild with different extensions runs the installer again.
+	deferred_extensions_fingerprint > "${MARKER_FILE}"
 }
 
 is_gh_available() {
@@ -87,6 +95,6 @@ main() {
 	fi
 }
 
-main
-
-exit 0
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	main
+fi
