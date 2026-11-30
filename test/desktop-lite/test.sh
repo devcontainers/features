@@ -19,5 +19,7 @@ check "fluxbox-exists" bash -c "ls -la ~/.fluxbox"
 
 checkAsoundPackage
 
+check "harfbuzz-gobject-package-installed" checkOSPackage libharfbuzz-gobject0
+
 # Report result
 reportResults

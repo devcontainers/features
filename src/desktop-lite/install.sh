@@ -41,6 +41,7 @@ package_list="
     libsecret-1-dev \
     libgbm-dev \
     libnotify4 \
+    libharfbuzz-gobject0 \
     libnss3 \
     libxss1 \
     xfonts-base \
