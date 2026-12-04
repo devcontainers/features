@@ -56,13 +56,5 @@
         "installExtensionsFromGit": "true"
       }
     }
-  },
-  "install_extensions": {
-    "image": "ubuntu:noble",
-    "features": {
-      "github-cli": {
-        "extensions": "mislav/gh-branch"
-      }
-    }
   }
 }

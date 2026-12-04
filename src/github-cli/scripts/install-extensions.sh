@@ -7,7 +7,6 @@
 set -euo pipefail
 
 EXTENSIONS=${EXTENSIONS:-""}
-INSTALL_EXTENSIONS=${INSTALL_EXTENSIONS:-"true"}
 INSTALL_EXTENSIONS_FROM_GIT=${INSTALL_EXTENSIONS_FROM_GIT:-${INSTALLEXTENSIONSFROMGIT:-"false"}}
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly GH_EXTENSION_INSTALLER_SCRIPT="${SCRIPT_DIR}/install-extension-from-gh.sh"
@@ -40,76 +39,7 @@ install_extension() {
 		return
 	fi
 
-	if install_with_gh "${extension}"; then
-		return
-	fi
-
-	err "'gh extension install ${extension}' is unavailable, falling back to git clone."
-	install_with_git "${extension}"
-}
-
-ensure_gh_extension_list_wrapper() {
-    local gh_config_dir
-
-    if [ "$(id -u)" -ne 0 ]; then
-        return
-    fi
-
-    gh_config_dir="$(mktemp -d)"
-    if env \
-        -u GH_TOKEN \
-        -u GITHUB_TOKEN \
-        -u GH_ENTERPRISE_TOKEN \
-        -u GITHUB_ENTERPRISE_TOKEN \
-        GH_CONFIG_DIR="${gh_config_dir}" \
-        gh extension list >/dev/null 2>&1; then
-        rm -rf "${gh_config_dir}"
-        return
-    fi
-    rm -rf "${gh_config_dir}"
-
-    cat > /usr/local/bin/gh <<'EOF'
-#!/usr/bin/env bash
-set -e
-
-REAL_GH=/usr/bin/gh
-
-if [ "$#" -ge 2 ]; then
-    cmd="$1"
-    sub="$2"
-    if { [ "$cmd" = "extension" ] || [ "$cmd" = "extensions" ] || [ "$cmd" = "ext" ]; } && { [ "$sub" = "list" ] || [ "$sub" = "ls" ]; }; then
-        extensions_root="${XDG_DATA_HOME:-"$HOME/.local/share"}/gh/extensions"
-        if [ -d "$extensions_root" ]; then
-            shopt -s nullglob
-            for d in "$extensions_root"/*; do
-                [ -d "$d" ] || continue
-                url=""
-                if command -v git >/dev/null 2>&1 && [ -d "$d/.git" ]; then
-                    url="$(git -C "$d" config --get remote.origin.url 2>/dev/null || true)"
-                fi
-                if [ -n "$url" ]; then
-                    url="${url%.git}"
-                    url="${url#https://github.com/}"
-                    url="${url#http://github.com/}"
-                    url="${url#ssh://git@github.com/}"
-                    url="${url#git@github.com:}"
-                    echo "$url"
-                elif [ -f "$d/manifest.yml" ]; then
-                    owner="$(sed -nE 's/^[[:space:]]*owner:[[:space:]]*"?([^"#]+)"?.*$/\1/p' "$d/manifest.yml" | sed -n '1p')"
-                    name="$(sed -nE 's/^[[:space:]]*name:[[:space:]]*"?([^"#]+)"?.*$/\1/p' "$d/manifest.yml" | sed -n '1p')"
-                    if [ -n "$owner" ] && [ -n "$name" ]; then
-                        echo "$owner/$name"
-                    fi
-                fi
-            done
-        fi
-        exit 0
-    fi
-fi
-
-exec "$REAL_GH" "$@"
-EOF
-    chmod +x /usr/local/bin/gh
+	install_with_gh "${extension}"
 }
 
 
@@ -141,17 +71,11 @@ main() {
 	local extension
 	local extension_list
 
-	if ! is_true "${INSTALL_EXTENSIONS}"; then
-		ensure_gh_extension_list_wrapper
-		return
-	fi
-
 	if [ -z "${EXTENSIONS}" ]; then
 		exit 0
 	fi
 
 	ensure_helper_scripts_exist
-	ensure_gh_extension_list_wrapper
 	run_as_target_user_if_needed
 
 	echo "Installing GitHub CLI extensions: ${EXTENSIONS}"

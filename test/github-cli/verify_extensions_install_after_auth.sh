@@ -24,21 +24,19 @@ set -euo pipefail
 
 case "${1:-}:${2:-}" in
     auth:status)
-        [ -f "${HOME}/state" ]
+        echo auth-status >> "${HOME}/log"
+        [ "${GH_TOKEN:-}" = test-token ]
         ;;
-    auth:login)
-        [ "${3:-}" = "--with-token" ]
-        cat > "${HOME}/token"
-        echo with-token >> "${HOME}/log"
-        touch "${HOME}/state"
-        ;;
-    extension:list)
-        if [ -f "${HOME}/installed" ]; then
-            cat "${HOME}/installed"
-        fi
+    auth:login|extension:list)
+        echo "unexpected-command:$*" >> "${HOME}/log"
+        exit 1
         ;;
     extension:install)
-        [ -f "${HOME}/state" ]
+        [ "${GH_TOKEN:-}" = test-token ]
+        # gh already succeeds when the requested extension is installed.
+        if [ -f "${HOME}/installed" ] && grep -Fxq "${3}" "${HOME}/installed"; then
+            exit 0
+        fi
         [ ! -f "${HOME}/fail-install" ]
         echo "extension-install:${3}" >> "${HOME}/log"
         echo "${3}" >> "${HOME}/installed"
@@ -57,7 +55,7 @@ chmod +x "${bin_dir}/gh" "${bin_dir}/git"
 
 run_auth_hook() {
     # shellcheck disable=SC2016 # These arguments are expanded by the child shell.
-    local hook_command=(env "PATH=${bin_dir}:${PATH}" "HOME=${home_dir}" "XDG_DATA_HOME=${home_dir}/.local/share" GH_TOKEN=test-token
+    local hook_command=(env -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN "PATH=${bin_dir}:${PATH}" "HOME=${home_dir}" "XDG_DATA_HOME=${home_dir}/.local/share" GH_TOKEN=test-token
         bash -c 'source "$1"; DEFERRED_EXTENSIONS_ENV="$2"; DEFERRED_EXTENSIONS_SCRIPT="$3"; main' _
         "${auth_script}" "${config_file}" "${scripts_dir}/install-extensions.sh")
     if [ "$(id -u)" -eq 0 ]; then
@@ -72,16 +70,10 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 run_auth_hook
-grep -Fxq 'with-token' "${log_file}"
 grep -Fxq 'extension-install:dlvhdr/gh-dash' "${log_file}"
 grep -Fxq 'extension-install:github/gh-aw' "${log_file}"
-grep -Fxq 'test-token' "${home_dir}/token"
 test -f "${marker_file}"
 test -f "${config_file}"
-if grep -Fxq 'git-called' "${log_file}"; then
-    echo 'git fallback was used unexpectedly' >&2
-    exit 1
-fi
 
 # A rebuild changes the config, but keeps the user's home and auth marker.
 printf 'EXTENSIONS=%q\n' 'dlvhdr/gh-dash,github/gh-aw,example/gh-added' > "${config_file}"
@@ -97,9 +89,14 @@ rm "${home_dir}/fail-install"
 run_auth_hook
 grep -Fxq 'extension-install:example/gh-added' "${log_file}"
 test -d "${home_dir}/.local/share/gh/extensions/gh-added"
-test "$(grep -Fxc with-token "${log_file}")" -eq 1
 
 # An unchanged, non-removable config must not trigger installation on every shell.
 rm "${home_dir}/installed"
 run_auth_hook
 test "$(grep -c '^extension-install:' "${log_file}")" -eq 3
+# Only the hook checks auth once per pending setup; the installer must not pre-check.
+test "$(grep -Fxc auth-status "${log_file}")" -eq 3
+if grep -Eq '^(git-called|unexpected-command:)' "${log_file}"; then
+    echo 'Unexpected login, extension list, or git fallback' >&2
+    exit 1
+fi

@@ -23,6 +23,12 @@ should_defer_extensions_until_auth() {
     [ -n "${EXTENSIONS}" ] && is_true "${AUTH_ON_SETUP}" && ! is_true "${INSTALL_EXTENSIONS_FROM_GIT}"
 }
 
+validate_configuration() {
+    if [ -n "${EXTENSIONS}" ] && ! is_true "${AUTH_ON_SETUP}" && ! is_true "${INSTALL_EXTENSIONS_FROM_GIT}"; then
+        die "Installing extensions requires 'authOnSetup=true' for runtime installation with gh or 'installExtensionsFromGit=true' for build-time script extensions."
+    fi
+}
+
 run_scope() {
     local scope="$1"
     local scope_script="${SCRIPTS_DIR}/install-${scope}.sh"
@@ -39,6 +45,8 @@ cleanup_apt_lists() {
 }
 
 main() {
+    validate_configuration
+
     if [ "$(id -u)" -ne 0 ]; then
         die 'Script must be run as root. Use sudo, su, or add "USER root" to your Dockerfile before running this script.'
     fi

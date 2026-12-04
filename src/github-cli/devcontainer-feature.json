@@ -1,6 +1,6 @@
 {
     "id": "github-cli",
-    "version": "1.2.0",
+    "version": "2.0.0",
     "name": "GitHub CLI",
     "documentationURL": "https://github.com/devcontainers/features/tree/main/src/github-cli",
     "description": "Installs the GitHub CLI. Auto-detects latest version and installs needed dependencies.",
@@ -21,7 +21,7 @@
         "extensions": {
             "type": "string",
             "default": "",
-            "description": "Comma-separated list of GitHub CLI extensions to install (e.g. 'mislav/gh-branch'). Uses `gh extension install` with a git fallback by default. Precompiled extensions require authenticated installation with `gh`."
+            "description": "Comma-separated list of GitHub CLI extensions to install (e.g. 'dlvhdr/gh-dash,github/gh-aw'). Requires authOnSetup for runtime installation with gh or installExtensionsFromGit for build-time script extensions."
         },
         "installExtensionsFromGit": {
             "type": "boolean",
@@ -31,7 +31,7 @@
         "authOnSetup": {
             "type": "boolean",
             "default": false,
-            "description": "Automatically authenticate with `gh auth login --with-token` when `GH_TOKEN` or `GITHUB_TOKEN` is available, otherwise start `gh auth login` on the first interactive shell if you are not already authenticated. Defers extension installation until authentication unless `installExtensionsFromGit` is true."
+            "description": "Use GH_TOKEN or GITHUB_TOKEN from the runtime environment, or start gh auth login in an interactive shell if you are not already authenticated. Defers extension installation until authentication unless installExtensionsFromGit is true."
         }
     },
     "customizations": {

@@ -20,14 +20,6 @@ gh_is_available() {
 	command -v gh > /dev/null 2>&1
 }
 
-gh_is_authenticated() {
-	gh auth status > /dev/null 2>&1
-}
-
-extension_is_installed() {
-	gh extension list 2>/dev/null | awk '{print $1}' | grep -Fxq "${EXTENSION}"
-}
-
 main() {
 	if ! extension_is_required; then
 		die "EXTENSION is required for GitHub CLI extension installation."
@@ -35,15 +27,6 @@ main() {
 
 	if ! gh_is_available; then
 		die "Cannot install extension '${EXTENSION}' with 'gh': GitHub CLI is unavailable."
-	fi
-
-	if ! gh_is_authenticated; then
-		die "Cannot install extension '${EXTENSION}' with 'gh': GitHub CLI is not authenticated."
-	fi
-
-	if extension_is_installed; then
-		echo "Extension '${EXTENSION}' is already installed. Skipping installation."
-		exit 0
 	fi
 
 	gh extension install "${EXTENSION}"
