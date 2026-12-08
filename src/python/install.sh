@@ -1018,10 +1018,10 @@ if [[ "${INSTALL_PYTHON_TOOLS}" = "true" ]] && [[ -n "${PYTHON_SRC}" ]]; then
         groupadd -r pipx
     fi
     usermod -a -G pipx ${USERNAME}
-    umask 0002
+    umask 0022
     mkdir -p ${PIPX_BIN_DIR}
     chown -R "${USERNAME}:pipx" ${PIPX_HOME}
-    chmod -R g+r+w "${PIPX_HOME}"
+    chmod -R g+r-w "${PIPX_HOME}"
     find "${PIPX_HOME}" -type d -print0 | xargs -0 -n 1 chmod g+s
 
     # Update pip if not using os provided python
@@ -1050,6 +1050,7 @@ if [[ "${INSTALL_PYTHON_TOOLS}" = "true" ]] && [[ -n "${PYTHON_SRC}" ]]; then
             echo "${util} already installed. Skipping."
         fi
     done
+    chown -R "${USERNAME}:pipx" "${PIPX_HOME}"
 
     # Temporary: Removes “setup tools” metadata directory due to https://github.com/advisories/GHSA-r9hx-vwmv-q579
     if [[ $SKIP_VULNERABILITY_PATCHING = "false" ]]; then

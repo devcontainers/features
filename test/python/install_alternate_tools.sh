@@ -27,6 +27,7 @@ check "which pipenv" bash -c "which pipenv | grep /usr/local/py-utils/bin/pipenv
 check "which pytest" bash -c "which pytest | grep /usr/local/py-utils/bin/pytest"
 check "which ruff" bash -c "which ruff | grep /usr/local/py-utils/bin/ruff"
 check "which virtualenv" bash -c "which virtualenv | grep /usr/local/py-utils/bin/virtualenv"
+check "pipx home is not group writable" bash -c "! find /usr/local/py-utils ! -type l -perm -g=w -print -quit | grep -q ."
 
 # Report result
 reportResults
