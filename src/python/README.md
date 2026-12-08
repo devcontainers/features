@@ -33,6 +33,22 @@ Installs the provided version of Python, as well as PIPX, and other common Pytho
 - `ms-python.vscode-pylance`
 - `ms-python.autopep8`
 
+## pipx 1.19.3 and later
+
+This Feature configures pipx-managed tools so that installations performed while
+the image is being built work with pipx 1.19.3 and later. If you install
+additional tools with `pipx install` after the container is created, use a
+restrictive umask first:
+
+```bash
+umask 0022
+pipx install <tool>
+```
+
+To apply this workaround to future interactive shells, add `umask 0022` to
+`~/.bashrc`. pipx 1.19.3 rejects newly created group- or world-writable
+directories in its virtual environment path.
+
 
 
 ## OS Support

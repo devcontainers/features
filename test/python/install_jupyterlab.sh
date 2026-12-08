@@ -22,6 +22,8 @@ check "jupyterlab_git" grep jupyterlab_git <<< "$packages"
 # Check for correct JupyterLab configuration
 check "config" grep ".*.allow_origin = '*'" /home/vscode/.jupyter/jupyter_server_config.py
 
+check "pipx home is not group or world writable" bash -c "! find /usr/local/py-utils ! -type l -perm /022 -print -quit | grep -q ."
+
 #check "default path has jupyterlab symlink"
 check "default path has jupyterlab" test -L "/usr/local/jupyter"
 
