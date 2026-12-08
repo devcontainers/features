@@ -1051,6 +1051,7 @@ if [[ "${INSTALL_PYTHON_TOOLS}" = "true" ]] && [[ -n "${PYTHON_SRC}" ]]; then
             echo "${util} already installed. Skipping."
         fi
     done
+    chmod -R go+r-w "${PIPX_HOME}"
     chown -R "${USERNAME}:pipx" "${PIPX_HOME}"
 
     # Temporary: Removes “setup tools” metadata directory due to https://github.com/advisories/GHSA-r9hx-vwmv-q579
