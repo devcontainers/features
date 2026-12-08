@@ -1020,7 +1020,8 @@ if [[ "${INSTALL_PYTHON_TOOLS}" = "true" ]] && [[ -n "${PYTHON_SRC}" ]]; then
     usermod -a -G pipx ${USERNAME}
     umask 0022
     mkdir -p ${PIPX_BIN_DIR}
-    chown -R "${USERNAME}:pipx" ${PIPX_HOME}
+    # Keep the home owned by root while pipx runs so pipx's directory trust checks pass.
+    chown -R "root:pipx" ${PIPX_HOME}
     chmod -R go+r-w "${PIPX_HOME}"
     find "${PIPX_HOME}" -type d -print0 | xargs -0 -n 1 chmod g+s
 
