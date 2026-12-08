@@ -10,6 +10,8 @@ err() {
 
 HL="\033[1;33m"
 N="\033[0;37m"
+DOCKER_COMPOSE_CHECKSUM_RETRY_COUNT=3
+DOCKER_COMPOSE_CHECKSUM_RETRY_DELAY_SECONDS=2
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker feature${N}"
 check "docker-compose" bash -c "docker-compose version"
 
@@ -150,22 +152,63 @@ install_docker_compose() {
     curl -fsSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" -o ${docker_compose_path} || install_using_get_previous_version "$docker_compose_url" "$mode"
 }
 
-chmod +x ${docker_compose_path}
+verify_docker_compose_checksum() {
+  if [ -z "${compose_version}" ]; then
+    echo "(!) Docker Compose version was not resolved before checksum verification" >&2
+    return 1
+  fi
 
-# Download the SHA256 checksum
-DOCKER_COMPOSE_SHA256="$(curl -sSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" | awk '{print $1}')"
-echo "${DOCKER_COMPOSE_SHA256}  ${docker_compose_path}" > docker-compose.sha256sum
-sha256sum -c docker-compose.sha256sum --ignore-missing
+  checksum_url="https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256"
+  checksum_file="$(mktemp)"
+  retry_attempt=1
+  retry_delay=$DOCKER_COMPOSE_CHECKSUM_RETRY_DELAY_SECONDS
+  max_attempts=$((DOCKER_COMPOSE_CHECKSUM_RETRY_COUNT + 1))
+  download_succeeded=false
 
-mkdir -p ${cli_plugins_dir}
-cp ${docker_compose_path} ${cli_plugins_dir}
+  while [ "${retry_attempt}" -le "${max_attempts}" ]; do
+    if curl -fsSL "${checksum_url}" -o "${checksum_file}"; then
+      download_succeeded=true
+      break
+    fi
+
+    rm -f "${checksum_file}"
+    if [ "${retry_attempt}" -lt "${max_attempts}" ]; then
+      echo "(*) Docker Compose checksum download failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_CHECKSUM_RETRY_COUNT})..." >&2
+      sleep "${retry_delay}"
+      retry_delay=$((retry_delay * 2))
+    fi
+    retry_attempt=$((retry_attempt + 1))
+  done
+
+  if [ "${download_succeeded}" != "true" ]; then
+    rm -f "${checksum_file}"
+    echo "(!) Failed to download Docker Compose checksum from: ${checksum_url}" >&2
+    return 1
+  fi
+  DOCKER_COMPOSE_SHA256="$(awk 'NR == 1 {print $1}' "${checksum_file}")"
+  rm -f "${checksum_file}"
+  if ! echo "${DOCKER_COMPOSE_SHA256}" | grep -Eq '^[0-9A-Fa-f]{64}$'; then
+    echo "(!) Invalid Docker Compose checksum downloaded from: ${checksum_url}" >&2
+    return 1
+  fi
+  echo "${DOCKER_COMPOSE_SHA256}  ${docker_compose_path}" > docker-compose.sha256sum
+  sha256sum -c docker-compose.sha256sum --ignore-missing
+}
 
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker test ( installing by github api ) ${N}"
 install_docker_compose "install_from_github_api_valid"
+chmod +x ${docker_compose_path}
+verify_docker_compose_checksum
+mkdir -p ${cli_plugins_dir}
+cp ${docker_compose_path} ${cli_plugins_dir}
 
 check "docker-compose" bash -c "docker-compose version"
 
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker test ( installing by find_prev_version_from_git_tags ) ${N}"
 install_docker_compose
+chmod +x ${docker_compose_path}
+verify_docker_compose_checksum
+mkdir -p ${cli_plugins_dir}
+cp ${docker_compose_path} ${cli_plugins_dir}
 
 check "docker-compose" bash -c "docker-compose version"

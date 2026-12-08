@@ -13,6 +13,8 @@ MOBY_BUILDX_VERSION="${MOBYBUILDXVERSION:-"latest"}"
 DOCKER_DASH_COMPOSE_VERSION="${DOCKERDASHCOMPOSEVERSION:-"latest"}" # v1 or v2 or none or latest
 DOCKER_COMPOSE_LAST_KNOWN_VERSION="5.5.1"
 DOCKER_COMPOSE_SWITCH_LAST_KNOWN_VERSION="1.0.5"
+DOCKER_COMPOSE_CHECKSUM_RETRY_COUNT=3
+DOCKER_COMPOSE_CHECKSUM_RETRY_DELAY_SECONDS=2
 
 ENABLE_NONROOT_DOCKER="${ENABLE_NONROOT_DOCKER:-"true"}"
 SOCKET_PATH="${SOCKETPATH:-"/var/run/docker-host.sock"}" # From feature option
@@ -313,6 +315,53 @@ install_compose_fallback(){
     curl -fsSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" -o ${docker_compose_path}
 }
 
+download_and_verify_compose_checksum() {
+    local checksum_url=$1
+    local docker_compose_path=$2
+    local checksum_file
+    local checksum
+    local retry_attempt=1
+    local retry_delay=$DOCKER_COMPOSE_CHECKSUM_RETRY_DELAY_SECONDS
+    local max_attempts=$((DOCKER_COMPOSE_CHECKSUM_RETRY_COUNT + 1))
+    local download_succeeded=false
+
+    checksum_file="$(mktemp)"
+    while [ "${retry_attempt}" -le "${max_attempts}" ]; do
+        if curl -fsSL "${checksum_url}" -o "${checksum_file}"; then
+            download_succeeded=true
+            break
+        fi
+
+        rm -f "${checksum_file}"
+        if [ "${retry_attempt}" -lt "${max_attempts}" ]; then
+            echo "(*) Docker Compose checksum download failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_CHECKSUM_RETRY_COUNT})..." >&2
+            sleep "${retry_delay}"
+            retry_delay=$((retry_delay * 2))
+        fi
+        retry_attempt=$((retry_attempt + 1))
+    done
+
+    if [ "${download_succeeded}" != "true" ]; then
+        rm -f "${checksum_file}"
+        err "Failed to download Docker Compose checksum from: ${checksum_url}"
+        return 1
+    fi
+
+    checksum="$(awk 'NR == 1 {print $1}' "${checksum_file}")"
+    rm -f "${checksum_file}"
+
+    if ! echo "${checksum}" | grep -Eq '^[0-9A-Fa-f]{64}$'; then
+        err "Invalid Docker Compose checksum downloaded from: ${checksum_url}"
+        return 1
+    fi
+
+    echo "${checksum}  ${docker_compose_path}" > docker-compose.sha256sum
+    if ! sha256sum -c docker-compose.sha256sum --ignore-missing; then
+        err "Docker Compose binary checksum verification failed for: ${checksum_url}"
+        return 1
+    fi
+}
+
 # Install Docker / Moby CLI if not already installed
 if type docker > /dev/null 2>&1; then
     echo "Docker / Moby CLI already installed."
@@ -370,10 +419,8 @@ if [ "${DOCKER_DASH_COMPOSE_VERSION}" != "none" ]; then
             curl -fsSL "https://github.com/docker/compose/releases/download/1.29.2/docker-compose-Linux-x86_64" -o ${docker_compose_path}
             chmod +x ${docker_compose_path}
 
-            # Download the SHA256 checksum
-            DOCKER_COMPOSE_SHA256="$(curl -sSL "https://github.com/docker/compose/releases/download/1.29.2/docker-compose-Linux-x86_64.sha256" | awk '{print $1}')"
-            echo "${DOCKER_COMPOSE_SHA256}  ${docker_compose_path}" > docker-compose.sha256sum
-            sha256sum -c docker-compose.sha256sum --ignore-missing
+            # Download and verify the SHA256 checksum
+            download_and_verify_compose_checksum "https://github.com/docker/compose/releases/download/1.29.2/docker-compose-Linux-x86_64.sha256" "${docker_compose_path}"
         elif [ "${VERSION_CODENAME}" = "bookworm" ]; then
             err "Docker compose v1 is unavailable for 'bookworm' on Arm64. Kindly switch to use v2"
             exit 1
@@ -394,10 +441,8 @@ if [ "${DOCKER_DASH_COMPOSE_VERSION}" != "none" ]; then
         }
         chmod +x ${docker_compose_path}
 
-        # Download the SHA256 checksum
-        DOCKER_COMPOSE_SHA256="$(curl -sSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" | awk '{print $1}')"
-        echo "${DOCKER_COMPOSE_SHA256}  ${docker_compose_path}" > docker-compose.sha256sum
-        sha256sum -c docker-compose.sha256sum --ignore-missing
+        # Download and verify the SHA256 checksum
+        download_and_verify_compose_checksum "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" "${docker_compose_path}"
 
         mkdir -p ${cli_plugins_dir}
         cp ${docker_compose_path} ${cli_plugins_dir}
