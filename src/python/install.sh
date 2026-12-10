@@ -16,7 +16,7 @@ PYTHON_INSTALL_PATH="${INSTALLPATH:-"/usr/local/python"}"
 OVERRIDE_DEFAULT_VERSION="${OVERRIDEDEFAULTVERSION:-"true"}"
 PYTHON_LAST_KNOWN_VERSION="3.14.7"
 OPENSSL3_LAST_KNOWN_VERSION="3.0.22"
-COSIGN_LAST_KNOWN_VERSION="3.1.3"
+COSIGN_PINNED_VERSION="3.1.4"
 
 export PIPX_HOME=${PIPX_HOME:-"/usr/local/py-utils"}
 
@@ -37,6 +37,13 @@ IFS="," read -r -a DEFAULT_UTILS <<< "${TOOLSTOINSTALL:-flake8,autopep8,black,ya
 PYTHON_SOURCE_GPG_KEYS="64E628F8D684696D B26995E310250568 2D347EA6AA65421D FB9921286F5E1540 3A5CA953F73C700D 04C367C218ADD4FF 0EDDC5F26A45C816 6AF053F07D9DC8D2 C9BE28DEE6DF025C 126EB563A74B06BF D9866941EA5BBD71 ED9D77D5 A821E680E5FA6305"
 
 KEYSERVER_PROXY="${HTTPPROXY:-"${HTTP_PROXY:-""}"}"
+
+# Retry settings for Sigstore-related downloads (bundles and Cosign binaries).
+SIGSTORE_DOWNLOAD_MAX_ATTEMPTS=3
+SIGSTORE_DOWNLOAD_RETRY_INITIAL_DELAY=2   # seconds; doubles after each failed attempt
+SIGSTORE_DOWNLOAD_CONNECT_TIMEOUT=20      # seconds
+SIGSTORE_DOWNLOAD_MAX_TIME=60             # seconds per attempt
+COSIGN_DOWNLOAD_MAX_TIME=300              # seconds per attempt for Cosign binaries
 
 set -e
 
@@ -517,101 +524,235 @@ get_architecture() {
     echo ${architecture}
 }
 
-# Install cosign with multi-distro support
-install_cosign() {
+# Download a URL to a file with caller-provided retry settings.
+# This helper intentionally has no feature-specific variables.
+# Usage: download_with_retry <url> <destination> <description> <max_attempts> <initial_delay> <connect_timeout> <max_time>
+download_with_retry() {
+    local url="$1"
+    local destination="$2"
+    local description="${3:-File}"
+    local max_attempts="$4"
+    local initial_delay="$5"
+    local connect_timeout="$6"
+    local max_time="$7"
+    local attempt=1
+    local delay="${initial_delay}"
 
-    COSIGN_VERSION="latest"
-    local cosign_url='https://github.com/sigstore/cosign'
-    local architecture=$(get_architecture)
-
-    find_version_from_git_tags COSIGN_VERSION "${cosign_url}" "tags/v" "." "false" "" "${COSIGN_LAST_KNOWN_VERSION}"
-
-    # Remove 'v' prefix if present for download URL
-    local version_for_url="${COSIGN_VERSION#v}"
-
-    local cosign_filename="/tmp/cosign_${version_for_url}_${architecture}.deb"
-    local cosign_url="https://github.com/sigstore/cosign/releases/download/v${version_for_url}/cosign_${version_for_url}_${architecture}.deb"
-    
-    echo "Downloading cosign from: ${cosign_url}"
-    
-    if curl -L -f --fail-with-body "${cosign_url}" -o "$cosign_filename" 2>/dev/null; then
-        echo "(*) Successfully downloaded cosign v${COSIGN_VERSION}"
-    else
-        echo -e "\n(!) Failed to fetch cosign v${COSIGN_VERSION}..."
-        # Try previous version
-        find_prev_version_from_git_tags COSIGN_VERSION "https://github.com/sigstore/cosign"
-        echo -e "\nAttempting to install previous cosign ${COSIGN_VERSION} version as fallback mechanism"
-        
-        version_for_url="${COSIGN_VERSION#v}"
-        cosign_filename="/tmp/cosign_${version_for_url}_${architecture}.deb"
-        cosign_url="https://github.com/sigstore/cosign/releases/download/v${version_for_url}/cosign_${version_for_url}_${architecture}.deb"
-        
-        if ! curl -L -f --fail-with-body "${cosign_url}" -o "$cosign_filename" 2>/dev/null; then
-            echo "(!) Failed to download cosign v${COSIGN_VERSION} as fallback"
-            return 1
+    while [ "${attempt}" -le "${max_attempts}" ]; do
+        if curl -fsSL --connect-timeout "${connect_timeout}" --max-time "${max_time}" \
+            -o "${destination}" "${url}"; then
+            return 0
         fi
-    fi
-    
-    # Install the package
-    if [ -f "$cosign_filename" ]; then
-        dpkg -i "$cosign_filename"
-        rm "$cosign_filename"
-        echo "Installation of cosign succeeded with ${COSIGN_VERSION}."
-    else
-        echo "(!) Failed to install cosign package"
-        return 1
-    fi
-
+        rm -f "${destination}"
+        echo "(!) ${description} download attempt ${attempt}/${max_attempts} failed" >&2
+        if [ "${attempt}" -lt "${max_attempts}" ]; then
+            echo "(*) Retrying in ${delay}s..." >&2
+            sleep "${delay}"
+            delay=$((delay * 2))
+        fi
+        attempt=$((attempt + 1))
+    done
+    return 1
 }
 
-# COSIGN signature verification for python versions >= 3.14
-cosign_verification() {
-    local VERSION="$1"
+# Keep Sigstore helpers and their shared state together.
+COSIGN_CACHE_DIR=""
+COSIGN_PINNED_BINARY=""
+COSIGN_ACTIVE_BINARY=""
 
-    # Ensure cosign is installed
-    if ! type cosign > /dev/null 2>&1; then
-        echo "(*) cosign not found, installing..."
-        if ! install_cosign; then
-            echo "(!) Failed to install cosign"
+cleanup_cosign_cache() {
+    if [ -n "${COSIGN_CACHE_DIR}" ] && [ -d "${COSIGN_CACHE_DIR}" ]; then
+        rm -rf -- "${COSIGN_CACHE_DIR}" || echo "(!) WARNING: Failed to remove temporary Cosign cache." >&2
+    fi
+    return 0
+}
+trap cleanup_cosign_cache EXIT
+
+# Return the pinned Python.org signer identity and issuer for a release series.
+# Maintain this table whenever Python adds a new release series or changes a release manager.
+get_sigstore_signer_policy() {
+    local series="$1"
+    local identity issuer
+
+    case "${series}" in
+        3.14|3.15) identity="hugo@python.org"; issuer="https://github.com/login/oauth" ;;
+        3.16|3.17) identity="savannah@python.org"; issuer="https://github.com/login/oauth" ;;
+        *) return 1 ;;
+    esac
+
+    if [ -z "${identity}" ] || [[ "${identity}" != *"@"* ]]; then
+        return 1
+    fi
+    if [ -z "${issuer}" ] || [[ "${issuer}" != https://* ]]; then
+        return 1
+    fi
+
+    printf '%s\t%s\n' "${identity}" "${issuer}"
+}
+
+ensure_cosign_cache() {
+    if [ -z "${COSIGN_CACHE_DIR}" ]; then
+        COSIGN_CACHE_DIR="$(mktemp -d)" || return 1
+        chmod 700 "${COSIGN_CACHE_DIR}" || return 1
+    fi
+}
+
+# Prepare a trusted pinned Cosign binary and, when available, a verified latest v3 binary.
+prepare_cosign_binaries() {
+    local cosign_architecture="$1"
+    local checksum="$2"
+    local cosign_repo="https://github.com/sigstore/cosign"
+    local asset_name="cosign-linux-${cosign_architecture}"
+    local pinned_tmp latest_version latest_binary latest_tmp latest_bundle version_result
+
+    if ! ensure_cosign_cache; then
+        echo "(!) Failed to create temporary Cosign cache directory." >&2
+        return 1
+    fi
+
+    COSIGN_PINNED_BINARY="${COSIGN_CACHE_DIR}/cosign-${COSIGN_PINNED_VERSION}-${cosign_architecture}"
+
+    # Bootstrap trust: the pinned binary is verified against a checksum reviewed in this feature.
+    if [ ! -x "${COSIGN_PINNED_BINARY}" ]; then
+        pinned_tmp="${COSIGN_PINNED_BINARY}.download"
+        if ! download_with_retry "https://github.com/sigstore/cosign/releases/download/v${COSIGN_PINNED_VERSION}/${asset_name}" \
+            "${pinned_tmp}" "Pinned Cosign v${COSIGN_PINNED_VERSION}" \
+            "${SIGSTORE_DOWNLOAD_MAX_ATTEMPTS}" "${SIGSTORE_DOWNLOAD_RETRY_INITIAL_DELAY}" \
+            "${SIGSTORE_DOWNLOAD_CONNECT_TIMEOUT}" "${COSIGN_DOWNLOAD_MAX_TIME}"; then
+            echo "(!) Failed to download pinned Cosign v${COSIGN_PINNED_VERSION}." >&2
+            rm -f "${pinned_tmp}"
             return 1
         fi
-    else
-         echo "(*) cosign is already available on the system"
+        if ! echo "${checksum}  ${pinned_tmp}" | sha256sum -c -; then
+            echo "(!) Pinned Cosign v${COSIGN_PINNED_VERSION} checksum verification failed." >&2
+            rm -f "${pinned_tmp}"
+            return 1
+        fi
+        if ! chmod 0755 "${pinned_tmp}" || ! mv "${pinned_tmp}" "${COSIGN_PINNED_BINARY}"; then
+            echo "(!) Failed to prepare pinned Cosign v${COSIGN_PINNED_VERSION}." >&2
+            rm -f "${pinned_tmp}"
+            return 1
+        fi
     fi
-    
-    echo "(*) Attempting COSIGN verification for Python ${VERSION}..."
-    
-    # Check if COSIGN signature files exist (these don't exist yet for Python releases)
-    local cosign_sig_url="${cpython_tgz_url}.sig"
-    local cosign_cert_url="${cpython_tgz_url}.pem"
-    
-    # Download COSIGN signature and certificate files with proper error handling
-    echo "(*) Checking for cosign signature files..."
-    if ! curl -sSL -f --fail-with-body -o "/tmp/python-src/${cpython_tgz_filename}.sig" "${cosign_sig_url}" 2>/dev/null; then
-        echo "(!) COSIGN signature file not available for Python ${VERSION}"
-        echo "    Signature URL: ${cosign_sig_url}"
-        return 1
-    fi
-    
-    if ! curl -sSL -f --fail-with-body -o "/tmp/python-src/${cpython_tgz_filename}.pem" "${cosign_cert_url}" 2>/dev/null; then
-        echo "(!) COSIGN certificate file not available for Python ${VERSION}"
-        echo "    Certificate URL: ${cosign_cert_url}"
-        return 1
-    fi
-    
-    # Perform COSIGN verification
-    if cosign verify-blob \
-        --certificate "/tmp/python-src/${cpython_tgz_filename}.pem" \
-        --signature "/tmp/python-src/${cpython_tgz_filename}.sig" \
-        --certificate-identity-regexp=".*" \
-        --certificate-oidc-issuer-regexp=".*" \
-        "/tmp/python-src/${cpython_tgz_filename}"; then
-        echo "(*) COSIGN signature verification successful"
+
+    if [ -x "${COSIGN_ACTIVE_BINARY}" ]; then
         return 0
+    fi
+
+    # Keep automatic updates on the v3 line so this feature's verify-blob CLI remains compatible.
+    if version_result="$( ( COSIGN_VERSION="3"; find_version_from_git_tags COSIGN_VERSION "${cosign_repo}" "tags/v" "." "false" "" "${COSIGN_PINNED_VERSION}" ) 2>/dev/null )"; then
+        latest_version="${version_result#COSIGN_VERSION=}"
     else
-        echo "(!) COSIGN signature verification failed"
+        latest_version="${COSIGN_PINNED_VERSION}"
+        echo "(!) Could not resolve the latest Cosign v3 release; using pinned v${COSIGN_PINNED_VERSION}." >&2
+    fi
+    if [[ ! "${latest_version}" =~ ^3\.[0-9]+\.[0-9]+$ ]]; then
+        latest_version="${COSIGN_PINNED_VERSION}"
+        echo "(!) Cosign version lookup returned an invalid v3 tag; using pinned v${COSIGN_PINNED_VERSION}." >&2
+    fi
+
+    COSIGN_ACTIVE_BINARY="${COSIGN_PINNED_BINARY}"
+    if [ "${latest_version}" = "${COSIGN_PINNED_VERSION}" ]; then
+        return 0
+    fi
+
+    latest_binary="${COSIGN_CACHE_DIR}/cosign-${latest_version}-${cosign_architecture}"
+    latest_tmp="${latest_binary}.download"
+    latest_bundle="${COSIGN_CACHE_DIR}/${asset_name}.sigstore.json"
+    if download_with_retry "https://github.com/sigstore/cosign/releases/download/v${latest_version}/${asset_name}" \
+        "${latest_tmp}" "Cosign v${latest_version}" \
+        "${SIGSTORE_DOWNLOAD_MAX_ATTEMPTS}" "${SIGSTORE_DOWNLOAD_RETRY_INITIAL_DELAY}" \
+        "${SIGSTORE_DOWNLOAD_CONNECT_TIMEOUT}" "${COSIGN_DOWNLOAD_MAX_TIME}" \
+        && download_with_retry "https://github.com/sigstore/cosign/releases/download/v${latest_version}/${asset_name}.sigstore.json" \
+        "${latest_bundle}" "Cosign v${latest_version} Sigstore bundle" \
+        "${SIGSTORE_DOWNLOAD_MAX_ATTEMPTS}" "${SIGSTORE_DOWNLOAD_RETRY_INITIAL_DELAY}" \
+        "${SIGSTORE_DOWNLOAD_CONNECT_TIMEOUT}" "${SIGSTORE_DOWNLOAD_MAX_TIME}" \
+        && chmod 0755 "${latest_tmp}"; then
+        echo "(*) Verifying downloaded Cosign v${latest_version} with pinned Cosign v${COSIGN_PINNED_VERSION}..."
+        if "${COSIGN_PINNED_BINARY}" verify-blob "${latest_tmp}" \
+            --bundle "${latest_bundle}" \
+            --certificate-identity "keyless@projectsigstore.iam.gserviceaccount.com" \
+            --certificate-oidc-issuer "https://accounts.google.com" \
+            && mv "${latest_tmp}" "${latest_binary}"; then
+            COSIGN_ACTIVE_BINARY="${latest_binary}"
+            echo "(*) Cosign v${latest_version} signature verification successful."
+        else
+            echo "(!) Latest Cosign signature verification failed; retaining pinned Cosign." >&2
+        fi
+    else
+        echo "(!) Failed to download or prepare Cosign v${latest_version}; retaining pinned Cosign." >&2
+    fi
+    rm -f "${latest_tmp}" "${latest_bundle}"
+    return 0
+}
+
+verify_python_sigstore() {
+    local verifier="$1"
+    local bundle="$2"
+    local identity="$3"
+    local issuer="$4"
+
+    "${verifier}" verify-blob \
+        --bundle "${bundle}" \
+        --certificate-identity "${identity}" \
+        --certificate-oidc-issuer "${issuer}" \
+        "/tmp/python-src/${cpython_tgz_filename}"
+}
+
+# COSIGN signature verification for Python versions >= 3.14
+cosign_verification() {
+    local VERSION="$1"
+    local series="${VERSION%.*}"
+    local identity issuer signer_policy
+    local architecture cosign_architecture checksum
+    local bundle_file
+
+    architecture="$(get_architecture)" || return 1
+    case "${architecture}" in
+        amd64) cosign_architecture="amd64"; checksum="424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa" ;;
+        arm64) cosign_architecture="arm64"; checksum="ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2" ;;
+        armhf) cosign_architecture="arm"; checksum="09e77a313910cf5c4774508d85d017d9c60983f41bf657f83ecbd3892f7952cb" ;;
+        *) echo "(!) No checksum-verified pinned Cosign binary available for architecture ${architecture}." >&2; return 1 ;;
+    esac
+
+    if ! signer_policy="$(get_sigstore_signer_policy "${series}")"; then
+        return 2
+    fi
+    IFS=$'\t' read -r identity issuer <<< "${signer_policy}"
+
+    if ! prepare_cosign_binaries "${cosign_architecture}" "${checksum}"; then
         return 1
     fi
+
+    bundle_file="${COSIGN_CACHE_DIR}/python-${VERSION}.sigstore"
+    if ! download_with_retry "${cpython_tgz_url}.sigstore" "${bundle_file}" "Sigstore bundle" \
+        "${SIGSTORE_DOWNLOAD_MAX_ATTEMPTS}" "${SIGSTORE_DOWNLOAD_RETRY_INITIAL_DELAY}" \
+        "${SIGSTORE_DOWNLOAD_CONNECT_TIMEOUT}" "${SIGSTORE_DOWNLOAD_MAX_TIME}"; then
+        echo "(!) Failed to download the Sigstore bundle for Python ${VERSION}." >&2
+        rm -f "${bundle_file}"
+        return 1
+    fi
+
+    echo "(*) Verifying Python ${VERSION} with Sigstore signer ${identity}..."
+    if verify_python_sigstore "${COSIGN_ACTIVE_BINARY}" "${bundle_file}" "${identity}" "${issuer}"; then
+        rm -f "${bundle_file}"
+        echo "(*) Python ${VERSION} Sigstore verification successful."
+        return 0
+    fi
+
+    # A verified latest Cosign release can still have a regression; retry with the pinned verifier.
+    if [ "${COSIGN_ACTIVE_BINARY}" != "${COSIGN_PINNED_BINARY}" ]; then
+        echo "(!) Latest Cosign failed to verify Python ${VERSION}; retrying with pinned Cosign v${COSIGN_PINNED_VERSION}." >&2
+        if verify_python_sigstore "${COSIGN_PINNED_BINARY}" "${bundle_file}" "${identity}" "${issuer}"; then
+            rm -f "${bundle_file}"
+            echo "(*) Python ${VERSION} Sigstore verification successful with pinned Cosign."
+            return 0
+        fi
+    fi
+
+    rm -f "${bundle_file}"
+    echo "(!) Sigstore verification failed with both available Cosign verifiers." >&2
+    return 1
 }
 
 # GPG verification for python versions < 3.14
@@ -630,6 +771,7 @@ gpg_verification() {
 
 
 install_from_source() {
+    local verification_status
     VERSION=$1
     echo "(*) Building Python ${VERSION} from source..."
     if ! type git > /dev/null 2>&1; then
@@ -684,10 +826,15 @@ install_from_source() {
         if cosign_verification "$VERSION"; then
             echo "(*) COSIGN verification successful."
         else
-            echo "(*) COSIGN verification failed or not available for Python ${VERSION}"
-            echo "(*) WARNING: Installing Python ${VERSION} without signature verification"
-            echo "(*) This is expected for newly released versions where cosign signatures are not yet available"
-            echo "(*) Python 3.14+ discontinued PGP signatures in favor of cosign, but cosign signatures may take time to be published"
+            verification_status=$?
+            if [ "${verification_status}" -eq 2 ]; then
+                echo "(!) SAFETY CHECK FAILED: No valid pinned Sigstore signer policy exists for Python ${major_version}.${minor_version}." >&2
+                echo "(!) This feature's in-script signer policy is outdated; maintainers must add the Python ${major_version}.${minor_version} signer and issuer." >&2
+                echo "(!) Continuing under the fail-open policy: Python ${VERSION} source authenticity and integrity are NOT verified." >&2
+            else
+                echo "(!) WARNING: Sigstore verification failed or could not be completed for Python ${VERSION}." >&2
+                echo "(!) Continuing under the fail-open policy: Python ${VERSION} source authenticity and integrity are NOT verified." >&2
+            fi
         fi
     else
         echo "(*) Python < 3.14 detected. Using GPG signature verification..."
@@ -1018,11 +1165,10 @@ if [[ "${INSTALL_PYTHON_TOOLS}" = "true" ]] && [[ -n "${PYTHON_SRC}" ]]; then
         groupadd -r pipx
     fi
     usermod -a -G pipx ${USERNAME}
-    umask 0022
+    umask 0002
     mkdir -p ${PIPX_BIN_DIR}
-    # Keep the home owned by root while pipx runs so pipx's directory trust checks pass.
-    chown -R "root:pipx" ${PIPX_HOME}
-    chmod -R go+r-w "${PIPX_HOME}"
+    chown -R "${USERNAME}:pipx" ${PIPX_HOME}
+    chmod -R g+r+w "${PIPX_HOME}"
     find "${PIPX_HOME}" -type d -print0 | xargs -0 -n 1 chmod g+s
 
     # Update pip if not using os provided python
@@ -1051,8 +1197,6 @@ if [[ "${INSTALL_PYTHON_TOOLS}" = "true" ]] && [[ -n "${PYTHON_SRC}" ]]; then
             echo "${util} already installed. Skipping."
         fi
     done
-    chmod -R go+r-w "${PIPX_HOME}"
-    chown -R "${USERNAME}:pipx" "${PIPX_HOME}"
 
     # Temporary: Removes “setup tools” metadata directory due to https://github.com/advisories/GHSA-r9hx-vwmv-q579
     if [[ $SKIP_VULNERABILITY_PATCHING = "false" ]]; then

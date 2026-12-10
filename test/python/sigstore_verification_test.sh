@@ -20,12 +20,8 @@ mock_resolver_failure="false"
 download_log="${work_dir}/downloads"
 checksum_log="${work_dir}/checksum"
 COSIGN_PINNED_VERSION="3.1.4"
-COSIGN_LAST_KNOWN_VERSION="${COSIGN_PINNED_VERSION}"
 COSIGN_CACHE_DIR=""
-COSIGN_LATEST_VERSION=""
-COSIGN_LATEST_READY="false"
 COSIGN_PINNED_BINARY=""
-COSIGN_LATEST_BINARY=""
 COSIGN_ACTIVE_BINARY=""
 SIGSTORE_DOWNLOAD_MAX_ATTEMPTS=3
 SIGSTORE_DOWNLOAD_RETRY_INITIAL_DELAY=2
@@ -52,7 +48,7 @@ sleep() { :; }
 
 find_version_from_git_tags() {
     local variable_name="$1"
-    [[ "${7:-}" == "${COSIGN_LAST_KNOWN_VERSION}" ]] || return 1
+    [[ "${7:-}" == "${COSIGN_PINNED_VERSION}" ]] || return 1
     [[ "${mock_resolver_failure}" != "true" ]] || return 1
     printf '%s=%s\n' "${variable_name}" "${mock_resolved_version}"
 }
@@ -72,18 +68,7 @@ curl() {
     if [[ -n "${mock_download_failure}" && "${url}" == *"${mock_download_failure}"* ]]; then
         return 22
     fi
-    if [[ "${url}" == */downloads/metadata/sigstore/ ]]; then
-        cat > "${destination}" <<'POLICY'
-<table>
-<thead><tr><th>Release</th><th>PEP</th><th>Release manager</th><th>OIDC Issuer</th></tr></thead>
-<tbody>
-<tr><td>3.14</td><td>PEP 745</td><td><code>hugo@python.org</code></td><td><code>https://github.com/login/oauth</code></td></tr>
-<tr><td>3.15</td><td>PEP 790</td><td><code>hugo@python.org</code></td><td><code>https://github.com/login/oauth</code></td></tr>
-<tr><td>3.16</td><td>PEP 826</td><td><code>savannah@python.org</code></td><td><code>https://github.com/login/oauth</code></td></tr>
-</tbody>
-</table>
-POLICY
-    elif [[ "${url}" == *.sigstore || "${url}" == *.sigstore.json ]]; then
+    if [[ "${url}" == *.sigstore || "${url}" == *.sigstore.json ]]; then
         printf 'bundle\n' > "${destination}"
     else
         cp "${work_dir}/cosign" "${destination}"
@@ -111,17 +96,13 @@ source /dev/stdin <<< "${helper_functions}"
 
 cpython_tgz_filename="Python-3.14.10.tgz"
 cpython_tgz_url="https://www.python.org/ftp/python/3.14.10/${cpython_tgz_filename}"
-policy_url="https://www.python.org/downloads/metadata/sigstore/"
 
 reset_cache() {
     if [[ -n "${COSIGN_CACHE_DIR}" && -d "${COSIGN_CACHE_DIR}" ]]; then
         rm -rf -- "${COSIGN_CACHE_DIR}"
     fi
     COSIGN_CACHE_DIR=""
-    COSIGN_LATEST_VERSION=""
-    COSIGN_LATEST_READY="false"
     COSIGN_PINNED_BINARY=""
-    COSIGN_LATEST_BINARY=""
     COSIGN_ACTIVE_BINARY=""
     [[ -z "$(find "${TMPDIR}" -mindepth 1 -print -quit)" ]]
 }
@@ -130,7 +111,6 @@ assert_called() { grep -Fq -- "$1" "${MOCK_CALLS}"; }
 
 # Pinned verifier: signer selection, arguments, checksum, and cache reuse.
 cosign_verification 3.14.10
-assert_downloaded "${policy_url}"
 assert_downloaded 'https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-amd64'
 assert_downloaded "${cpython_tgz_url}.sigstore"
 grep -Fq -- '424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa' "${checksum_log}"
@@ -140,7 +120,6 @@ cosign_verification 3.15.0
 grep -Fxq -- 'hugo@python.org' "${MOCK_LOG}"
 cosign_verification 3.16.0
 grep -Fxq -- 'savannah@python.org' "${MOCK_LOG}"
-[[ "$(grep -Fc -- "${policy_url}" "${download_log}")" -eq 1 ]]
 [[ "$(grep -Fc -- '/v3.1.4/cosign-linux-amd64' "${download_log}")" -eq 1 ]]
 reset_cache
 
@@ -161,9 +140,6 @@ if cosign_verification 3.14.10; then exit 1; fi
 mock_checksum_failure="false"
 reset_cache
 
-mock_download_failure="/downloads/metadata/sigstore/"
-if cosign_verification 3.14.10; then exit 1; fi
-reset_cache
 mock_download_failure=".sigstore"
 if cosign_verification 3.14.10; then exit 1; fi
 reset_cache
@@ -173,10 +149,35 @@ mock_download_failure=""
 reset_cache
 
 : > "${download_log}"
-if cosign_verification 3.99.0; then exit 1; fi
-assert_downloaded "${policy_url}"
+if cosign_verification 3.99.0; then
+    exit 1
+else
+    [[ "$?" -eq 2 ]]
+fi
 if grep -Eq 'cosign-linux-|\.sigstore$' "${download_log}"; then exit 1; fi
 reset_cache
+
+# Runtime safety check: any latest stable CPython series must have an entry in the
+# in-script signer-policy list. This prevents a new Python minor release from
+# silently passing through the fail-open path after a future Python release.
+runtime_python_patch="$(
+    git ls-remote --tags https://github.com/python/cpython 2>/dev/null |
+        grep -oE 'refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' |
+        sed 's#^refs/tags/v##' |
+        sort -Vr |
+        head -n 1
+)"
+if [[ -z "${runtime_python_patch}" ]]; then
+    echo "TEST SAFETY FAILURE: Unable to determine the latest stable CPython release tag." >&2
+    exit 1
+fi
+runtime_python_series="${runtime_python_patch%.*}"
+if ! runtime_policy="$(get_sigstore_signer_policy "${runtime_python_series}")"; then
+    echo "TEST SAFETY FAILURE: The latest CPython runtime is Python ${runtime_python_patch} (${runtime_python_series}), but src/python/install.sh has no pinned Sigstore signer policy for that series." >&2
+    echo "TEST SAFETY FAILURE: Add the new series and signer/issuer to get_sigstore_signer_policy(), then rerun this test." >&2
+    exit 1
+fi
+printf 'Python Sigstore policy safety check passed for latest runtime %s (%s)\n' "${runtime_python_patch}" "${runtime_python_series}"
 
 : > "${download_log}"
 mock_architecture="unsupported"
