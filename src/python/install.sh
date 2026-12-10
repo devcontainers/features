@@ -17,6 +17,7 @@ OVERRIDE_DEFAULT_VERSION="${OVERRIDEDEFAULTVERSION:-"true"}"
 PYTHON_LAST_KNOWN_VERSION="3.14.7"
 OPENSSL3_LAST_KNOWN_VERSION="3.0.22"
 COSIGN_PINNED_VERSION="3.1.4"
+COSIGN_LAST_KNOWN_VERSION="3.1.4"
 
 export PIPX_HOME=${PIPX_HOME:-"/usr/local/py-utils"}
 
@@ -640,7 +641,7 @@ prepare_cosign_binaries() {
     fi
 
     # Keep automatic updates on the v3 line so this feature's verify-blob CLI remains compatible.
-    if version_result="$( ( COSIGN_VERSION="3"; find_version_from_git_tags COSIGN_VERSION "${cosign_repo}" "tags/v" "." "false" "" "${COSIGN_PINNED_VERSION}" ) 2>/dev/null )"; then
+    if version_result="$( ( COSIGN_VERSION="3"; find_version_from_git_tags COSIGN_VERSION "${cosign_repo}" "tags/v" "." "false" "" "${COSIGN_LAST_KNOWN_VERSION}" ) 2>/dev/null )"; then
         latest_version="${version_result#COSIGN_VERSION=}"
     else
         latest_version="${COSIGN_PINNED_VERSION}"

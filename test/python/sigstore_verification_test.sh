@@ -20,6 +20,7 @@ mock_resolver_failure="false"
 download_log="${work_dir}/downloads"
 checksum_log="${work_dir}/checksum"
 COSIGN_PINNED_VERSION="3.1.4"
+COSIGN_LAST_KNOWN_VERSION="3.1.4"
 COSIGN_CACHE_DIR=""
 COSIGN_PINNED_BINARY=""
 COSIGN_ACTIVE_BINARY=""
@@ -48,7 +49,7 @@ sleep() { :; }
 
 find_version_from_git_tags() {
     local variable_name="$1"
-    [[ "${7:-}" == "${COSIGN_PINNED_VERSION}" ]] || return 1
+    [[ "${7:-}" == "${COSIGN_LAST_KNOWN_VERSION}" ]] || return 1
     [[ "${mock_resolver_failure}" != "true" ]] || return 1
     printf '%s=%s\n' "${variable_name}" "${mock_resolved_version}"
 }
