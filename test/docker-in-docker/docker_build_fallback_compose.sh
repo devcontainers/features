@@ -205,8 +205,7 @@ download_and_verify_docker_compose() {
     fi
 
     if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" = "true" ]; then
-      echo "${checksum}  ${docker_compose_path}" > docker-compose.sha256sum
-      if sha256sum -c docker-compose.sha256sum --ignore-missing; then
+      if printf '%s  %s\n' "${checksum}" "${docker_compose_path}" | sha256sum -c -; then
         if ! chmod +x "${docker_compose_path}"; then
           rm -f "${checksum_file}"
           return 1

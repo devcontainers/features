@@ -91,6 +91,10 @@ jobs:
       - name: "Install latest devcontainer CLI"
         run: npm install -g @devcontainers/cli
 
+      - name: "Test Docker Compose download helpers"
+        if: matrix.features == 'docker-in-docker' || matrix.features == 'docker-outside-of-docker'
+        run: bash test/docker-in-docker/docker_compose_download_test.sh
+
       - name: "Exclude iptables-isolation scenarios from docker-in-docker (run in separate 'iptables-isolation' job)"
         if: matrix.features == 'docker-in-docker'
         run: |
