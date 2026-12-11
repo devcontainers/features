@@ -81,7 +81,7 @@ jobs:
   test-scenarios:
     needs: [detect-changes]
     runs-on: devcontainer-image-builder-ubuntu
-    continue-on-error: true
+    continue-on-error: ${{ matrix.features != 'docker-in-docker' && matrix.features != 'docker-outside-of-docker' }}
     strategy:
       matrix:
         features: ${{ fromJSON(needs.detect-changes.outputs.features) }}
