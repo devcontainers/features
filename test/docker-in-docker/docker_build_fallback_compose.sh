@@ -10,6 +10,8 @@ err() {
 
 HL="\033[1;33m"
 N="\033[0;37m"
+DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT=3
+DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS=2
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker feature${N}"
 check "docker-compose" bash -c "docker-compose version"
 
@@ -139,7 +141,10 @@ install_using_get_previous_version() {
     echo -e "\n(!) Failed to fetch the latest artifacts for docker-compose v${compose_version}..."
     get_previous_version "$url" "$repo_url" compose_version "$mode"
     echo -e "\nAttempting to install v${compose_version}"
-    curl -fsSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" -o ${docker_compose_path}
+    download_and_verify_docker_compose \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" \
+        "${docker_compose_path}"
 }
 
 install_docker_compose() {
@@ -147,25 +152,111 @@ install_docker_compose() {
     compose_version="2.25.xyz"
     docker_compose_url="https://github.com/docker/compose"
     echo "(*) Installing docker-compose ${compose_version}..."
-    curl -fsSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" -o ${docker_compose_path} || install_using_get_previous_version "$docker_compose_url" "$mode"
+    compose_download_status=0
+    download_and_verify_docker_compose \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" \
+        "${docker_compose_path}" || compose_download_status=$?
+    if [ "${compose_download_status}" -eq 2 ]; then
+        install_using_get_previous_version "$docker_compose_url" "$mode"
+    elif [ "${compose_download_status}" -ne 0 ]; then
+        return "${compose_download_status}"
+    fi
 }
 
-chmod +x ${docker_compose_path}
+download_and_verify_docker_compose() {
+  local binary_url=$1
+  local checksum_url=$2
+  local docker_compose_path=$3
+  local checksum_file
+  local checksum
+  local binary_downloaded=false
+  local checksum_downloaded=false
+  local checksum_error=""
+  local retry_attempt=1
+  local retry_delay=$DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS
+  local max_attempts=$((DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT + 1))
 
-# Download the SHA256 checksum
-DOCKER_COMPOSE_SHA256="$(curl -sSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" | awk '{print $1}')"
-echo "${DOCKER_COMPOSE_SHA256}  ${docker_compose_path}" > docker-compose.sha256sum
-sha256sum -c docker-compose.sha256sum --ignore-missing
+  checksum_file="$(mktemp)"
+  while [ "${retry_attempt}" -le "${max_attempts}" ]; do
+    if [ "${binary_downloaded}" != "true" ]; then
+      rm -f "${docker_compose_path}"
+      if curl -fsSL "${binary_url}" -o "${docker_compose_path}"; then
+        binary_downloaded=true
+      elif [ "${retry_attempt}" -eq "${max_attempts}" ]; then
+        rm -f "${checksum_file}"
+        echo "(!) Failed to download Docker Compose binary from: ${binary_url}" >&2
+        return 2
+      fi
+    fi
 
-mkdir -p ${cli_plugins_dir}
-cp ${docker_compose_path} ${cli_plugins_dir}
+    if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" != "true" ]; then
+      if curl -fsSL "${checksum_url}" -o "${checksum_file}"; then
+        checksum="$(awk 'NR == 1 {print $1}' "${checksum_file}")"
+        if echo "${checksum}" | grep -Eq '^[0-9A-Fa-f]{64}$'; then
+          checksum_downloaded=true
+          checksum_error=""
+        else
+          checksum_error="invalid"
+        fi
+      else
+        checksum_error="download"
+      fi
+    fi
+
+    if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" = "true" ]; then
+      if printf '%s  %s\n' "${checksum}" "${docker_compose_path}" | sha256sum -c -; then
+        if ! chmod +x "${docker_compose_path}"; then
+          rm -f "${checksum_file}"
+          return 1
+        fi
+        rm -f "${checksum_file}"
+        return 0
+      fi
+      checksum_error="mismatch"
+      binary_downloaded=false
+      rm -f "${docker_compose_path}"
+    fi
+
+    if [ "${retry_attempt}" -lt "${max_attempts}" ]; then
+      if [ "${binary_downloaded}" != "true" ]; then
+        echo "(*) Docker Compose binary download failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
+      elif [ "${checksum_downloaded}" != "true" ]; then
+        echo "(*) Docker Compose checksum download or validation failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
+      else
+        echo "(*) Docker Compose checksum mismatch; retrying binary download in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
+      fi
+      sleep "${retry_delay}"
+      retry_delay=$((retry_delay * 2))
+    fi
+    retry_attempt=$((retry_attempt + 1))
+  done
+
+  rm -f "${checksum_file}"
+  if [ "${binary_downloaded}" != "true" ] && [ "${checksum_downloaded}" != "true" ]; then
+    echo "(!) Failed to download Docker Compose binary from: ${binary_url}" >&2
+    return 2
+  fi
+  if [ "${checksum_error}" = "invalid" ]; then
+    echo "(!) Invalid Docker Compose checksum downloaded from: ${checksum_url}" >&2
+  elif [ "${checksum_error}" = "download" ]; then
+    echo "(!) Failed to download Docker Compose checksum from: ${checksum_url}" >&2
+  else
+    echo "(!) Docker Compose binary checksum verification failed for: ${checksum_url}" >&2
+  fi
+  return 3
+}
 
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker test ( installing by github api ) ${N}"
 install_docker_compose "install_from_github_api_valid"
+mkdir -p ${cli_plugins_dir}
+cp ${docker_compose_path} ${cli_plugins_dir}
 
 check "docker-compose" bash -c "docker-compose version"
 
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker test ( installing by find_prev_version_from_git_tags ) ${N}"
 install_docker_compose
+mkdir -p ${cli_plugins_dir}
+cp ${docker_compose_path} ${cli_plugins_dir}
 
 check "docker-compose" bash -c "docker-compose version"

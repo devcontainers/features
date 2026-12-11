@@ -15,6 +15,8 @@ DOCKER_DASH_COMPOSE_VERSION="${DOCKERDASHCOMPOSEVERSION:-"latest"}" #v1, v2, lat
 DOCKER_COMPOSE_LAST_KNOWN_VERSION="5.5.1"
 DOCKER_COMPOSE_SWITCH_LAST_KNOWN_VERSION="1.0.5"
 DOCKER_BUILDX_LAST_KNOWN_VERSION="0.37.1"
+DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT=3
+DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS=2
 AZURE_DNS_AUTO_DETECTION="${AZUREDNSAUTODETECTION:-"true"}"
 DOCKER_DEFAULT_ADDRESS_POOL="${DOCKERDEFAULTADDRESSPOOL:-""}"
 DOCKER_HOST_GATEWAY_IP="${DOCKERHOSTGATEWAYIP:-""}"
@@ -729,7 +731,94 @@ fallback_compose(){
     echo -e "\n(!) Failed to fetch the latest artifacts for docker-compose v${compose_version}..."
     get_previous_version "${url}" "${repo_url}" compose_version
     echo -e "\nAttempting to install v${compose_version}"
-    curl -fsSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" -o ${docker_compose_path}
+    download_and_verify_docker_compose \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" \
+        "${docker_compose_path}"
+}
+
+download_and_verify_docker_compose() {
+    local binary_url=$1
+    local checksum_url=$2
+    local docker_compose_path=$3
+    local checksum_file
+    local checksum
+    local binary_downloaded=false
+    local checksum_downloaded=false
+    local checksum_error=""
+    local retry_attempt=1
+    local retry_delay=$DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS
+    local max_attempts=$((DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT + 1))
+
+    checksum_file="$(mktemp)"
+    while [ "${retry_attempt}" -le "${max_attempts}" ]; do
+        if [ "${binary_downloaded}" != "true" ]; then
+            rm -f "${docker_compose_path}"
+            if curl -fsSL "${binary_url}" -o "${docker_compose_path}"; then
+                binary_downloaded=true
+            elif [ "${retry_attempt}" -eq "${max_attempts}" ]; then
+                rm -f "${checksum_file}"
+                err "Failed to download Docker Compose binary from: ${binary_url}"
+                return 2
+            fi
+        fi
+
+        if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" != "true" ]; then
+            if curl -fsSL "${checksum_url}" -o "${checksum_file}"; then
+                checksum="$(awk 'NR == 1 {print $1}' "${checksum_file}")"
+                if echo "${checksum}" | grep -Eq '^[0-9A-Fa-f]{64}$'; then
+                    checksum_downloaded=true
+                    checksum_error=""
+                else
+                    checksum_error="invalid"
+                fi
+            else
+                checksum_error="download"
+            fi
+        fi
+
+        if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" = "true" ]; then
+            if printf '%s  %s\n' "${checksum}" "${docker_compose_path}" | sha256sum -c -; then
+                if ! chmod +x "${docker_compose_path}"; then
+                    rm -f "${checksum_file}"
+                    return 1
+                fi
+                rm -f "${checksum_file}"
+                return 0
+            fi
+
+            checksum_error="mismatch"
+            binary_downloaded=false
+            rm -f "${docker_compose_path}"
+        fi
+
+        if [ "${retry_attempt}" -lt "${max_attempts}" ]; then
+            if [ "${binary_downloaded}" != "true" ]; then
+                echo "(*) Docker Compose binary download failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
+            elif [ "${checksum_downloaded}" != "true" ]; then
+                echo "(*) Docker Compose checksum download or validation failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
+            else
+                echo "(*) Docker Compose checksum mismatch; retrying binary download in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
+            fi
+            sleep "${retry_delay}"
+            retry_delay=$((retry_delay * 2))
+        fi
+        retry_attempt=$((retry_attempt + 1))
+    done
+
+    rm -f "${checksum_file}"
+    if [ "${binary_downloaded}" != "true" ] && [ "${checksum_downloaded}" != "true" ]; then
+        err "Failed to download Docker Compose binary from: ${binary_url}"
+        return 2
+    fi
+    if [ "${checksum_error}" = "invalid" ]; then
+        err "Invalid Docker Compose checksum downloaded from: ${checksum_url}"
+    elif [ "${checksum_error}" = "download" ]; then
+        err "Failed to download Docker Compose checksum from: ${checksum_url}"
+    else
+        err "Docker Compose binary checksum verification failed for: ${checksum_url}"
+    fi
+    return 3
 }
 
 # If 'docker-compose' command is to be included
@@ -749,13 +838,10 @@ if [ "${DOCKER_DASH_COMPOSE_VERSION}" != "none" ]; then
 
         if [ "${target_compose_arch}" = "x86_64" ]; then
             echo "(*) Installing docker compose v1..."
-            curl -fsSL "https://github.com/docker/compose/releases/download/1.29.2/docker-compose-Linux-x86_64" -o ${docker_compose_path}
-            chmod +x ${docker_compose_path}
-
-            # Download the SHA256 checksum
-            DOCKER_COMPOSE_SHA256="$(curl -sSL "https://github.com/docker/compose/releases/download/1.29.2/docker-compose-Linux-x86_64.sha256" | awk '{print $1}')"
-            echo "${DOCKER_COMPOSE_SHA256}  ${docker_compose_path}" > docker-compose.sha256sum
-            sha256sum -c docker-compose.sha256sum --ignore-missing
+            download_and_verify_docker_compose \
+                "https://github.com/docker/compose/releases/download/1.29.2/docker-compose-Linux-x86_64" \
+                "https://github.com/docker/compose/releases/download/1.29.2/docker-compose-Linux-x86_64.sha256" \
+                "${docker_compose_path}" || exit $?
         elif [ "${VERSION_CODENAME}" = "bookworm" ]; then
             err "Docker compose v1 is unavailable for 'bookworm' on Arm64. Kindly switch to use v2"
             exit 1
@@ -781,17 +867,16 @@ if [ "${DOCKER_DASH_COMPOSE_VERSION}" != "none" ]; then
         docker_compose_url="https://github.com/docker/compose"
         find_version_from_git_tags compose_version "$docker_compose_url" "tags/v" "." "false" "" "${DOCKER_COMPOSE_LAST_KNOWN_VERSION}"
         echo "(*) Installing docker-compose ${compose_version}..."
-        curl -fsSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" -o ${docker_compose_path} || {
-                 echo -e "\n(!) Failed to fetch the latest artifacts for docker-compose v${compose_version}..." 
-                 fallback_compose "$docker_compose_url"
-        }
-
-        chmod +x ${docker_compose_path}
-
-        # Download the SHA256 checksum
-        DOCKER_COMPOSE_SHA256="$(curl -sSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" | awk '{print $1}')"
-        echo "${DOCKER_COMPOSE_SHA256}  ${docker_compose_path}" > docker-compose.sha256sum
-        sha256sum -c docker-compose.sha256sum --ignore-missing
+        compose_download_status=0
+        download_and_verify_docker_compose \
+            "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" \
+            "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" \
+            "${docker_compose_path}" || compose_download_status=$?
+        if [ "${compose_download_status}" -eq 2 ]; then
+            fallback_compose "$docker_compose_url" || exit $?
+        elif [ "${compose_download_status}" -ne 0 ]; then
+            exit "${compose_download_status}"
+        fi
 
         mkdir -p ${cli_plugins_dir}
         cp ${docker_compose_path} ${cli_plugins_dir}
