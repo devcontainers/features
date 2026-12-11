@@ -41,14 +41,11 @@ jobs:
             terraform: ./**/terraform/**
             nix: ./**/nix/**
 
-  python-sigstore:
-    needs: [detect-changes]
-    if: contains(fromJSON(needs.detect-changes.outputs.features), 'python')
-    runs-on: ubuntu-latest
-    steps:
       - uses: actions/checkout@v7
+        if: contains(fromJSON(steps.filter.outputs.changes), 'python')
 
       - name: "Test Python Sigstore verification"
+        if: contains(fromJSON(steps.filter.outputs.changes), 'python')
         run: bash test/python/sigstore_verification_test.sh
 
   test:
