@@ -183,11 +183,14 @@ download_and_verify_docker_compose() {
       rm -f "${docker_compose_path}"
       if curl -fsSL "${binary_url}" -o "${docker_compose_path}"; then
         binary_downloaded=true
+      elif [ "${retry_attempt}" -eq "${max_attempts}" ]; then
+        rm -f "${checksum_file}"
+        echo "(!) Failed to download Docker Compose binary from: ${binary_url}" >&2
+        return 2
       fi
     fi
 
     if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" != "true" ]; then
-      rm -f "${checksum_file}"
       if curl -fsSL "${checksum_url}" -o "${checksum_file}"; then
         checksum="$(awk 'NR == 1 {print $1}' "${checksum_file}")"
         if echo "${checksum}" | grep -Eq '^[0-9A-Fa-f]{64}$'; then
@@ -204,8 +207,11 @@ download_and_verify_docker_compose() {
     if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" = "true" ]; then
       echo "${checksum}  ${docker_compose_path}" > docker-compose.sha256sum
       if sha256sum -c docker-compose.sha256sum --ignore-missing; then
+        if ! chmod +x "${docker_compose_path}"; then
+          rm -f "${checksum_file}"
+          return 1
+        fi
         rm -f "${checksum_file}"
-        chmod +x "${docker_compose_path}"
         return 0
       fi
       checksum_error="mismatch"

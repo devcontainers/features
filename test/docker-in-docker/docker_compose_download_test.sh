@@ -1,0 +1,144 @@
+#!/bin/bash
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+TEST_ROOT="$(mktemp -d)"
+trap 'rm -rf "${TEST_ROOT}"' EXIT
+
+pass() {
+    echo "PASS: $1"
+}
+
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+run_case() {
+    local installer=$1
+    local mode=$2
+    local expected_status=$3
+    local expected_binary_requests=$4
+    local expected_checksum_requests=$5
+
+    (
+        set -u
+        cd "$(mktemp -d "${TEST_ROOT}/${mode}.XXXXXX")"
+
+        DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT=3
+        DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS=2
+        binary_requests=0
+        checksum_requests=0
+        checksum_temp_file_was_reserved=true
+        expected_checksum="$(printf 'good binary' | sha256sum | awk '{print $1}')"
+
+        err() {
+            echo "(!) $*" >&2
+        }
+
+        sleep() {
+            :
+        }
+
+        chmod() {
+            [ "${mode}" != "chmod-failure" ]
+        }
+
+        curl() {
+            local destination=""
+            local url=""
+
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -o)
+                        destination=$2
+                        shift 2
+                        ;;
+                    https://*)
+                        url=$1
+                        shift
+                        ;;
+                    *)
+                        shift
+                        ;;
+                esac
+            done
+
+            case "${url}" in
+                *.sha256)
+                    checksum_requests=$((checksum_requests + 1))
+                    if [ ! -e "${destination}" ]; then
+                        checksum_temp_file_was_reserved=false
+                        return 22
+                    fi
+                    case "${mode}" in
+                        checksum-http-recovery)
+                            if [ "${checksum_requests}" -eq 1 ]; then
+                                return 22
+                            fi
+                            ;;
+                        malformed-checksum-exhaustion)
+                            printf 'Not Found\n' > "${destination}"
+                            return 0
+                            ;;
+                    esac
+                    printf '%s  docker-compose\n' "${expected_checksum}" > "${destination}"
+                    ;;
+                *)
+                    binary_requests=$((binary_requests + 1))
+                    case "${mode}" in
+                        mismatch-recovery)
+                            if [ "${binary_requests}" -eq 1 ]; then
+                                printf 'bad binary' > "${destination}"
+                            else
+                                printf 'good binary' > "${destination}"
+                            fi
+                            ;;
+                        binary-exhaustion)
+                            if [ "${binary_requests}" -eq 1 ]; then
+                                printf 'bad binary' > "${destination}"
+                            else
+                                return 22
+                            fi
+                            ;;
+                        *)
+                            printf 'good binary' > "${destination}"
+                            ;;
+                    esac
+                    ;;
+            esac
+        }
+
+        # Load the production helper without running package installation or downloads.
+        # shellcheck disable=SC1090
+        source <(sed -n '/^download_and_verify_docker_compose() {/,/^}/p' "${installer}")
+
+        status=0
+        download_and_verify_docker_compose \
+            "https://example.invalid/docker-compose" \
+            "https://example.invalid/docker-compose.sha256" \
+            "${PWD}/docker-compose" 2>helper.log || status=$?
+
+        [ "${status}" -eq "${expected_status}" ] || \
+            fail "${installer} ${mode}: expected status ${expected_status}, got ${status}"
+        [ "${binary_requests}" -eq "${expected_binary_requests}" ] || \
+            fail "${installer} ${mode}: expected ${expected_binary_requests} binary requests, got ${binary_requests}"
+        [ "${checksum_requests}" -eq "${expected_checksum_requests}" ] || \
+            fail "${installer} ${mode}: expected ${expected_checksum_requests} checksum requests, got ${checksum_requests}"
+        [ "${checksum_temp_file_was_reserved}" = "true" ] || \
+            fail "${installer} ${mode}: checksum temporary file was unlinked before curl"
+    ) || fail "${installer} ${mode}"
+
+    pass "${installer##*/}: ${mode}"
+}
+
+for installer in \
+    "${ROOT_DIR}/src/docker-in-docker/install.sh" \
+    "${ROOT_DIR}/src/docker-outside-of-docker/install.sh"; do
+    run_case "${installer}" checksum-http-recovery 0 1 2
+    run_case "${installer}" malformed-checksum-exhaustion 3 1 4
+    run_case "${installer}" mismatch-recovery 0 2 1
+    run_case "${installer}" binary-exhaustion 2 4 1
+    run_case "${installer}" chmod-failure 1 1 1
+done
