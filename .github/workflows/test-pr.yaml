@@ -83,6 +83,7 @@ jobs:
     runs-on: devcontainer-image-builder-ubuntu
     continue-on-error: ${{ matrix.features != 'docker-in-docker' && matrix.features != 'docker-outside-of-docker' }}
     strategy:
+      fail-fast: false
       matrix:
         features: ${{ fromJSON(needs.detect-changes.outputs.features) }}
     steps:
