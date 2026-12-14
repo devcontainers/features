@@ -94,6 +94,7 @@ helper_functions="$(awk '
 }
 
 source /dev/stdin <<< "${helper_functions}"
+trap 'cleanup_cosign_cache; rm -rf -- "${work_dir}"' EXIT
 
 cpython_tgz_filename="Python-3.14.10.tgz"
 cpython_tgz_url="https://www.python.org/ftp/python/3.14.10/${cpython_tgz_filename}"
@@ -162,12 +163,12 @@ reset_cache
 # in-script signer-policy list. This prevents a new Python minor release from
 # silently passing through the fail-open path after a future Python release.
 runtime_python_patch="$(
-    git ls-remote --tags https://github.com/python/cpython 2>/dev/null |
+    git ls-remote --tags https://github.com/python/cpython |
         grep -oE 'refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' |
         sed 's#^refs/tags/v##' |
         sort -Vr |
         head -n 1
-)"
+)" || runtime_python_patch=""
 if [[ -z "${runtime_python_patch}" ]]; then
     echo "TEST SAFETY FAILURE: Unable to determine the latest stable CPython release tag." >&2
     exit 1
