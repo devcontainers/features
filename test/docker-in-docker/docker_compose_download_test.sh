@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+FEATURE_ID="$(basename "$(dirname "${BASH_SOURCE[0]}")")"
 TEST_ROOT="$(mktemp -d)"
 trap 'rm -rf "${TEST_ROOT}"' EXIT
 
@@ -133,9 +134,21 @@ run_case() {
     pass "${installer##*/}: ${mode}"
 }
 
-for installer in \
-    "${ROOT_DIR}/src/docker-in-docker/install.sh" \
-    "${ROOT_DIR}/src/docker-outside-of-docker/install.sh"; do
+installers=("$@")
+if [ "${#installers[@]}" -eq 0 ]; then
+    if [ -d "${ROOT_DIR}/src" ]; then
+        installers=(
+            "${ROOT_DIR}/src/docker-in-docker/install.sh"
+            "${ROOT_DIR}/src/docker-outside-of-docker/install.sh"
+        )
+    else
+        installer="$(find "${PWD}/.devcontainer" -type f -name install.sh -path "*/${FEATURE_ID}*/install.sh" -print -quit)"
+        [ -n "${installer}" ] || fail "Unable to locate ${FEATURE_ID} installer in the scenario workspace"
+        installers=("${installer}")
+    fi
+fi
+
+for installer in "${installers[@]}"; do
     run_case "${installer}" checksum-http-recovery 0 1 2
     run_case "${installer}" malformed-checksum-exhaustion 3 1 4
     run_case "${installer}" mismatch-recovery 0 2 1

@@ -108,6 +108,15 @@
             }
         }
     },
+    "docker_compose_download_test": {
+        "image": "ubuntu:noble",
+        "features": {
+            "docker-in-docker": {
+                "version": "latest",
+                "dockerDashComposeVersion": "latest"
+            }
+        }
+    },
     "dockerIp6tablesDisabledTest": {
         "image": "ubuntu:noble",
         "features": {
