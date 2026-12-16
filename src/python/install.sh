@@ -581,13 +581,6 @@ get_sigstore_signer_policy() {
         *) return 1 ;;
     esac
 
-    if [ -z "${identity}" ] || [[ "${identity}" != *"@"* ]]; then
-        return 1
-    fi
-    if [ -z "${issuer}" ] || [[ "${issuer}" != https://* ]]; then
-        return 1
-    fi
-
     printf '%s\t%s\n' "${identity}" "${issuer}"
 }
 
