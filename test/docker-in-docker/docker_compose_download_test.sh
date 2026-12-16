@@ -22,6 +22,8 @@ run_case() {
     local expected_status=$3
     local expected_binary_requests=$4
     local expected_checksum_requests=$5
+    local expected_retry_message=${6:-}
+    local unexpected_retry_message=${7:-}
 
     (
         set -u
@@ -127,6 +129,12 @@ run_case() {
             fail "${installer} ${mode}: expected ${expected_binary_requests} binary requests, got ${binary_requests}"
         [ "${checksum_requests}" -eq "${expected_checksum_requests}" ] || \
             fail "${installer} ${mode}: expected ${expected_checksum_requests} checksum requests, got ${checksum_requests}"
+        if [ -n "${expected_retry_message}" ] && ! grep -Fq "${expected_retry_message}" helper.log; then
+            fail "${installer} ${mode}: missing retry diagnostic '${expected_retry_message}'"
+        fi
+        if [ -n "${unexpected_retry_message}" ] && grep -Fq "${unexpected_retry_message}" helper.log; then
+            fail "${installer} ${mode}: unexpected retry diagnostic '${unexpected_retry_message}'"
+        fi
         [ "${checksum_temp_file_was_reserved}" = "true" ] || \
             fail "${installer} ${mode}: checksum temporary file was unlinked before curl"
     ) || fail "${installer} ${mode}"
@@ -151,7 +159,7 @@ fi
 for installer in "${installers[@]}"; do
     run_case "${installer}" checksum-http-recovery 0 1 2
     run_case "${installer}" malformed-checksum-exhaustion 3 1 4
-    run_case "${installer}" mismatch-recovery 0 2 1
+    run_case "${installer}" mismatch-recovery 0 2 1 "Docker Compose checksum mismatch;" "Docker Compose binary download failed;"
     run_case "${installer}" binary-exhaustion 2 4 1
     run_case "${installer}" chmod-failure 1 1 1
 done

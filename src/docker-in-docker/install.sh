@@ -752,6 +752,7 @@ download_and_verify_docker_compose() {
 
     checksum_file="$(mktemp)"
     while [ "${retry_attempt}" -le "${max_attempts}" ]; do
+        checksum_error=""
         if [ "${binary_downloaded}" != "true" ]; then
             rm -f "${docker_compose_path}"
             if curl -fsSL "${binary_url}" -o "${docker_compose_path}"; then
@@ -793,12 +794,12 @@ download_and_verify_docker_compose() {
         fi
 
         if [ "${retry_attempt}" -lt "${max_attempts}" ]; then
-            if [ "${binary_downloaded}" != "true" ]; then
+            if [ "${checksum_error}" = "mismatch" ]; then
+                echo "(*) Docker Compose checksum mismatch; retrying binary download in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
+            elif [ "${binary_downloaded}" != "true" ]; then
                 echo "(*) Docker Compose binary download failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
             elif [ "${checksum_downloaded}" != "true" ]; then
                 echo "(*) Docker Compose checksum download or validation failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
-            else
-                echo "(*) Docker Compose checksum mismatch; retrying binary download in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
             fi
             sleep "${retry_delay}"
             retry_delay=$((retry_delay * 2))
