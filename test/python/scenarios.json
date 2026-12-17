@@ -1,4 +1,13 @@
 {
+    "install_python_sigstore_verification": {
+        "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+        "features": {
+            "python": {
+                "version": "os-provided",
+                "installTools": false
+            }
+        }
+    },
     "install_cpython_fallback_prev_version_test": {
         "image": "python:3.12",
         "features": {

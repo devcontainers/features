@@ -16,7 +16,6 @@ PYTHON_INSTALL_PATH="${INSTALLPATH:-"/usr/local/python"}"
 OVERRIDE_DEFAULT_VERSION="${OVERRIDEDEFAULTVERSION:-"true"}"
 PYTHON_LAST_KNOWN_VERSION="3.14.7"
 OPENSSL3_LAST_KNOWN_VERSION="3.0.22"
-COSIGN_PINNED_VERSION="3.1.4"
 COSIGN_LAST_KNOWN_VERSION="3.1.4"
 
 export PIPX_HOME=${PIPX_HOME:-"/usr/local/py-utils"}
@@ -45,6 +44,7 @@ SIGSTORE_DOWNLOAD_RETRY_INITIAL_DELAY=2   # seconds; doubles after each failed a
 SIGSTORE_DOWNLOAD_CONNECT_TIMEOUT=20      # seconds
 SIGSTORE_DOWNLOAD_MAX_TIME=60             # seconds per attempt
 COSIGN_DOWNLOAD_MAX_TIME=300              # seconds per attempt for Cosign binaries
+COSIGN_VERSION_LOOKUP_TIMEOUT=60          # seconds for the optional latest-Cosign tag lookup
 
 set -e
 
@@ -591,6 +591,23 @@ ensure_cosign_cache() {
     fi
 }
 
+# Resolve the latest Cosign v3 tag within COSIGN_VERSION_LOOKUP_TIMEOUT seconds.
+# Prints "COSIGN_VERSION=<version>" on success; fails on error or timeout.
+resolve_latest_cosign_v3() {
+    local cosign_repo="$1"
+    local lookup_script='COSIGN_VERSION="3"; find_version_from_git_tags COSIGN_VERSION "$1" "tags/v" "." "false" "" "$2"'
+
+    if type timeout > /dev/null 2>&1; then
+        GIT_TERMINAL_PROMPT=0 timeout "${COSIGN_VERSION_LOOKUP_TIMEOUT}" \
+            bash -c "$(declare -f find_version_from_git_tags); ${lookup_script}" \
+            _ "${cosign_repo}" "${COSIGN_LAST_KNOWN_VERSION}"
+    else
+        # No timeout utility: run unbounded, as the rest of this script's tag lookups do.
+        GIT_TERMINAL_PROMPT=0 bash -c "$(declare -f find_version_from_git_tags); ${lookup_script}" \
+            _ "${cosign_repo}" "${COSIGN_LAST_KNOWN_VERSION}"
+    fi
+}
+
 # Prepare a trusted pinned Cosign binary and, when available, a verified latest v3 binary.
 prepare_cosign_binaries() {
     local cosign_architecture="$1"
@@ -604,26 +621,26 @@ prepare_cosign_binaries() {
         return 1
     fi
 
-    COSIGN_PINNED_BINARY="${COSIGN_CACHE_DIR}/cosign-${COSIGN_PINNED_VERSION}-${cosign_architecture}"
+    COSIGN_PINNED_BINARY="${COSIGN_CACHE_DIR}/cosign-${COSIGN_LAST_KNOWN_VERSION}-${cosign_architecture}"
 
     # Bootstrap trust: the pinned binary is verified against a checksum reviewed in this feature.
     if [ ! -x "${COSIGN_PINNED_BINARY}" ]; then
         pinned_tmp="${COSIGN_PINNED_BINARY}.download"
-        if ! download_with_retry "https://github.com/sigstore/cosign/releases/download/v${COSIGN_PINNED_VERSION}/${asset_name}" \
-            "${pinned_tmp}" "Pinned Cosign v${COSIGN_PINNED_VERSION}" \
+        if ! download_with_retry "https://github.com/sigstore/cosign/releases/download/v${COSIGN_LAST_KNOWN_VERSION}/${asset_name}" \
+            "${pinned_tmp}" "Pinned Cosign v${COSIGN_LAST_KNOWN_VERSION}" \
             "${SIGSTORE_DOWNLOAD_MAX_ATTEMPTS}" "${SIGSTORE_DOWNLOAD_RETRY_INITIAL_DELAY}" \
             "${SIGSTORE_DOWNLOAD_CONNECT_TIMEOUT}" "${COSIGN_DOWNLOAD_MAX_TIME}"; then
-            echo "(!) Failed to download pinned Cosign v${COSIGN_PINNED_VERSION}." >&2
+            echo "(!) Failed to download pinned Cosign v${COSIGN_LAST_KNOWN_VERSION}." >&2
             rm -f "${pinned_tmp}"
             return 1
         fi
         if ! echo "${checksum}  ${pinned_tmp}" | sha256sum -c -; then
-            echo "(!) Pinned Cosign v${COSIGN_PINNED_VERSION} checksum verification failed." >&2
+            echo "(!) Pinned Cosign v${COSIGN_LAST_KNOWN_VERSION} checksum verification failed." >&2
             rm -f "${pinned_tmp}"
             return 1
         fi
         if ! chmod 0755 "${pinned_tmp}" || ! mv "${pinned_tmp}" "${COSIGN_PINNED_BINARY}"; then
-            echo "(!) Failed to prepare pinned Cosign v${COSIGN_PINNED_VERSION}." >&2
+            echo "(!) Failed to prepare pinned Cosign v${COSIGN_LAST_KNOWN_VERSION}." >&2
             rm -f "${pinned_tmp}"
             return 1
         fi
@@ -634,19 +651,20 @@ prepare_cosign_binaries() {
     fi
 
     # Keep automatic updates on the v3 line so this feature's verify-blob CLI remains compatible.
-    if version_result="$( ( COSIGN_VERSION="3"; find_version_from_git_tags COSIGN_VERSION "${cosign_repo}" "tags/v" "." "false" "" "${COSIGN_LAST_KNOWN_VERSION}" ) 2>/dev/null )"; then
+    if version_result="$(resolve_latest_cosign_v3 "${cosign_repo}" 2>/dev/null)"; then
         latest_version="${version_result#COSIGN_VERSION=}"
     else
-        latest_version="${COSIGN_PINNED_VERSION}"
-        echo "(!) Could not resolve the latest Cosign v3 release; using pinned v${COSIGN_PINNED_VERSION}." >&2
+        latest_version="${COSIGN_LAST_KNOWN_VERSION}"
+        echo "(!) Could not resolve the latest Cosign v3 release; using pinned v${COSIGN_LAST_KNOWN_VERSION}." >&2
     fi
     if [[ ! "${latest_version}" =~ ^3\.[0-9]+\.[0-9]+$ ]]; then
-        latest_version="${COSIGN_PINNED_VERSION}"
-        echo "(!) Cosign version lookup returned an invalid v3 tag; using pinned v${COSIGN_PINNED_VERSION}." >&2
+        latest_version="${COSIGN_LAST_KNOWN_VERSION}"
+        echo "(!) Cosign version lookup returned an invalid v3 tag; using pinned v${COSIGN_LAST_KNOWN_VERSION}." >&2
     fi
 
     COSIGN_ACTIVE_BINARY="${COSIGN_PINNED_BINARY}"
-    if [ "${latest_version}" = "${COSIGN_PINNED_VERSION}" ]; then
+    # Promote only a strictly newer release; never downgrade the trusted verifier.
+    if [ "$(printf '%s\n' "${COSIGN_LAST_KNOWN_VERSION}" "${latest_version}" | sort -V | head -n 1)" = "${latest_version}" ]; then
         return 0
     fi
 
@@ -662,7 +680,7 @@ prepare_cosign_binaries() {
         "${SIGSTORE_DOWNLOAD_MAX_ATTEMPTS}" "${SIGSTORE_DOWNLOAD_RETRY_INITIAL_DELAY}" \
         "${SIGSTORE_DOWNLOAD_CONNECT_TIMEOUT}" "${SIGSTORE_DOWNLOAD_MAX_TIME}" \
         && chmod 0755 "${latest_tmp}"; then
-        echo "(*) Verifying downloaded Cosign v${latest_version} with pinned Cosign v${COSIGN_PINNED_VERSION}..."
+        echo "(*) Verifying downloaded Cosign v${latest_version} with pinned Cosign v${COSIGN_LAST_KNOWN_VERSION}..."
         if "${COSIGN_PINNED_BINARY}" verify-blob "${latest_tmp}" \
             --bundle "${latest_bundle}" \
             --certificate-identity "keyless@projectsigstore.iam.gserviceaccount.com" \
@@ -736,7 +754,7 @@ cosign_verification() {
 
     # A verified latest Cosign release can still have a regression; retry with the pinned verifier.
     if [ "${COSIGN_ACTIVE_BINARY}" != "${COSIGN_PINNED_BINARY}" ]; then
-        echo "(!) Latest Cosign failed to verify Python ${VERSION}; retrying with pinned Cosign v${COSIGN_PINNED_VERSION}." >&2
+        echo "(!) Latest Cosign failed to verify Python ${VERSION}; retrying with pinned Cosign v${COSIGN_LAST_KNOWN_VERSION}." >&2
         if verify_python_sigstore "${COSIGN_PINNED_BINARY}" "${bundle_file}" "${identity}" "${issuer}"; then
             rm -f "${bundle_file}"
             echo "(*) Python ${VERSION} Sigstore verification successful with pinned Cosign."
