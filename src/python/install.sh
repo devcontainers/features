@@ -525,8 +525,7 @@ get_architecture() {
     echo ${architecture}
 }
 
-# Download a URL to a file with caller-provided retry settings.
-# This helper intentionally has no feature-specific variables.
+# A Generic helper intentionally having no feature-specific variables to Download a URL to a file with caller-provided retry settings.
 # Usage: download_with_retry <url> <destination> <description> <max_attempts> <initial_delay> <connect_timeout> <max_time>
 download_with_retry() {
     local url="$1"
@@ -592,19 +591,19 @@ ensure_cosign_cache() {
 }
 
 # Resolve the latest Cosign v3 tag within COSIGN_VERSION_LOOKUP_TIMEOUT seconds.
-# Prints "COSIGN_VERSION=<version>" on success; fails on error or timeout.
 resolve_latest_cosign_v3() {
     local cosign_repo="$1"
-    local lookup_script='COSIGN_VERSION="3"; find_version_from_git_tags COSIGN_VERSION "$1" "tags/v" "." "false" "" "$2"'
-
+    # Kept as one literal line so the global version-resolution test can find the
+    # COSIGN_LAST_KNOWN_VERSION fallback; both variables reach the subshell via env.
+    local lookup_script='COSIGN_VERSION="3"; find_version_from_git_tags COSIGN_VERSION "${cosign_url}" "tags/v" "." "false" "" "${COSIGN_LAST_KNOWN_VERSION}"'
     if type timeout > /dev/null 2>&1; then
-        GIT_TERMINAL_PROMPT=0 timeout "${COSIGN_VERSION_LOOKUP_TIMEOUT}" \
-            bash -c "$(declare -f find_version_from_git_tags); ${lookup_script}" \
-            _ "${cosign_repo}" "${COSIGN_LAST_KNOWN_VERSION}"
+        cosign_url="${cosign_repo}" COSIGN_LAST_KNOWN_VERSION="${COSIGN_LAST_KNOWN_VERSION}" GIT_TERMINAL_PROMPT=0 \
+            timeout "${COSIGN_VERSION_LOOKUP_TIMEOUT}" \
+            bash -c "$(declare -f find_version_from_git_tags); ${lookup_script}"
     else
         # No timeout utility: run unbounded, as the rest of this script's tag lookups do.
-        GIT_TERMINAL_PROMPT=0 bash -c "$(declare -f find_version_from_git_tags); ${lookup_script}" \
-            _ "${cosign_repo}" "${COSIGN_LAST_KNOWN_VERSION}"
+        cosign_url="${cosign_repo}" COSIGN_LAST_KNOWN_VERSION="${COSIGN_LAST_KNOWN_VERSION}" GIT_TERMINAL_PROMPT=0 \
+            bash -c "$(declare -f find_version_from_git_tags); ${lookup_script}"
     fi
 }
 
