@@ -15,6 +15,9 @@ DOCKER_COMPOSE_LAST_KNOWN_VERSION="5.5.1"
 DOCKER_COMPOSE_SWITCH_LAST_KNOWN_VERSION="1.0.5"
 DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT=3
 DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS=2
+DOCKER_COMPOSE_DOWNLOAD_CONNECT_TIMEOUT_SECONDS=10
+DOCKER_COMPOSE_BINARY_DOWNLOAD_MAX_TIME_SECONDS=300
+DOCKER_COMPOSE_CHECKSUM_DOWNLOAD_MAX_TIME_SECONDS=30
 
 ENABLE_NONROOT_DOCKER="${ENABLE_NONROOT_DOCKER:-"true"}"
 SOCKET_PATH="${SOCKETPATH:-"/var/run/docker-host.sock"}" # From feature option
@@ -319,88 +322,108 @@ install_compose_fallback(){
         "${docker_compose_path}"
 }
 
+# Generic helper (no feature-specific variables): download a URL to a file with caller-provided retry settings.
+# Usage: download_with_retry <url> <destination> <description> <max_attempts> <initial_delay> <connect_timeout> <max_time> [validator]
+# The optional validator is a command run as "<validator> <destination>"; a non-zero result counts as a failed attempt.
+# On failure the destination is truncated, not deleted, so a caller-reserved temp file (mktemp) stays reserved.
+# Sets DOWNLOAD_WITH_RETRY_ATTEMPTS to the number of attempts made. Returns 0, curl's exit code, or 1 for a failed validation.
+download_with_retry() {
+    local url="$1"
+    local destination="$2"
+    local description="${3:-File}"
+    local max_attempts="$4"
+    local initial_delay="$5"
+    local connect_timeout="$6"
+    local max_time="$7"
+    local validator="${8:-}"
+    local attempt=1
+    local delay="${initial_delay}"
+    local status=1
+
+    DOWNLOAD_WITH_RETRY_ATTEMPTS=0
+    while [ "${attempt}" -le "${max_attempts}" ]; do
+        DOWNLOAD_WITH_RETRY_ATTEMPTS="${attempt}"
+        if curl -fsSL --connect-timeout "${connect_timeout}" --max-time "${max_time}" \
+            -o "${destination}" "${url}"; then
+            if [ -z "${validator}" ] || "${validator}" "${destination}"; then
+                return 0
+            fi
+            status=1
+            echo "(!) ${description} download attempt ${attempt}/${max_attempts} returned invalid content" >&2
+        else
+            status=$?
+            echo "(!) ${description} download attempt ${attempt}/${max_attempts} failed (curl exit ${status})" >&2
+        fi
+        if [ -e "${destination}" ]; then
+            { : > "${destination}"; } 2>/dev/null || true
+        fi
+        if [ "${attempt}" -lt "${max_attempts}" ]; then
+            echo "(*) Retrying in ${delay}s..." >&2
+            sleep "${delay}"
+            delay=$((delay * 2))
+        fi
+        attempt=$((attempt + 1))
+    done
+    return "${status}"
+}
+
+# Validator for download_with_retry: the first field of the file must be a SHA-256 hex digest.
+is_sha256_checksum_file() {
+    awk 'NR == 1 {print $1}' "$1" | grep -Eq '^[0-9A-Fa-f]{64}$'
+}
+
+# Download the Docker Compose binary and its .sha256, then verify it.
+# Binary and checksum have independent retry budgets; a valid checksum is kept across binary re-downloads.
+# Returns 0 on success, 1 if chmod fails, 2 if the binary cannot be downloaded, 3 for any checksum failure.
 download_and_verify_docker_compose() {
     local binary_url=$1
     local checksum_url=$2
     local docker_compose_path=$3
-    local checksum_file
-    local checksum
-    local binary_downloaded=false
-    local checksum_downloaded=false
-    local checksum_error=""
-    local retry_attempt=1
-    local retry_delay=$DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS
     local max_attempts=$((DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT + 1))
+    local binary_attempts_left="${max_attempts}"
+    local mismatch_delay="${DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS}"
+    local checksum_file
+    local checksum=""
 
     checksum_file="$(mktemp)"
-    while [ "${retry_attempt}" -le "${max_attempts}" ]; do
-        checksum_error=""
-        if [ "${binary_downloaded}" != "true" ]; then
-            rm -f "${docker_compose_path}"
-            if curl -fsSL "${binary_url}" -o "${docker_compose_path}"; then
-                binary_downloaded=true
-            elif [ "${retry_attempt}" -eq "${max_attempts}" ]; then
-                rm -f "${checksum_file}"
-                err "Failed to download Docker Compose binary from: ${binary_url}"
-                return 2
+    while [ "${binary_attempts_left}" -gt 0 ]; do
+        if ! download_with_retry "${binary_url}" "${docker_compose_path}" "Docker Compose binary" \
+            "${binary_attempts_left}" "${DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS}" \
+            "${DOCKER_COMPOSE_DOWNLOAD_CONNECT_TIMEOUT_SECONDS}" "${DOCKER_COMPOSE_BINARY_DOWNLOAD_MAX_TIME_SECONDS}"; then
+            rm -f "${checksum_file}" "${docker_compose_path}"
+            err "Failed to download Docker Compose binary from: ${binary_url}"
+            return 2
+        fi
+        binary_attempts_left=$((binary_attempts_left - DOWNLOAD_WITH_RETRY_ATTEMPTS))
+
+        if [ -z "${checksum}" ]; then
+            if ! download_with_retry "${checksum_url}" "${checksum_file}" "Docker Compose checksum" \
+                "${max_attempts}" "${DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS}" \
+                "${DOCKER_COMPOSE_DOWNLOAD_CONNECT_TIMEOUT_SECONDS}" "${DOCKER_COMPOSE_CHECKSUM_DOWNLOAD_MAX_TIME_SECONDS}" \
+                is_sha256_checksum_file; then
+                rm -f "${checksum_file}" "${docker_compose_path}"
+                err "Failed to download a valid Docker Compose checksum from: ${checksum_url}"
+                return 3
             fi
+            checksum="$(awk 'NR == 1 {print $1}' "${checksum_file}")"
         fi
 
-        if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" != "true" ]; then
-            if curl -fsSL "${checksum_url}" -o "${checksum_file}"; then
-                checksum="$(awk 'NR == 1 {print $1}' "${checksum_file}")"
-                if echo "${checksum}" | grep -Eq '^[0-9A-Fa-f]{64}$'; then
-                    checksum_downloaded=true
-                    checksum_error=""
-                else
-                    checksum_error="invalid"
-                fi
-            else
-                checksum_error="download"
-            fi
+        if printf '%s  %s\n' "${checksum}" "${docker_compose_path}" | sha256sum -c -; then
+            rm -f "${checksum_file}"
+            chmod +x "${docker_compose_path}" || return 1
+            return 0
         fi
 
-        if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" = "true" ]; then
-            if printf '%s  %s\n' "${checksum}" "${docker_compose_path}" | sha256sum -c -; then
-                if ! chmod +x "${docker_compose_path}"; then
-                    rm -f "${checksum_file}"
-                    return 1
-                fi
-                rm -f "${checksum_file}"
-                return 0
-            fi
-
-            checksum_error="mismatch"
-            binary_downloaded=false
-            rm -f "${docker_compose_path}"
+        rm -f "${docker_compose_path}"
+        if [ "${binary_attempts_left}" -gt 0 ]; then
+            echo "(*) Docker Compose checksum mismatch; retrying binary download in ${mismatch_delay} seconds (${binary_attempts_left} attempt(s) left)..." >&2
+            sleep "${mismatch_delay}"
+            mismatch_delay=$((mismatch_delay * 2))
         fi
-
-        if [ "${retry_attempt}" -lt "${max_attempts}" ]; then
-            if [ "${checksum_error}" = "mismatch" ]; then
-                echo "(*) Docker Compose checksum mismatch; retrying binary download in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
-            elif [ "${binary_downloaded}" != "true" ]; then
-                echo "(*) Docker Compose binary download failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
-            elif [ "${checksum_downloaded}" != "true" ]; then
-                echo "(*) Docker Compose checksum download or validation failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
-            fi
-            sleep "${retry_delay}"
-            retry_delay=$((retry_delay * 2))
-        fi
-        retry_attempt=$((retry_attempt + 1))
     done
 
     rm -f "${checksum_file}"
-    if [ "${binary_downloaded}" != "true" ] && [ "${checksum_downloaded}" != "true" ]; then
-        err "Failed to download Docker Compose binary from: ${binary_url}"
-        return 2
-    fi
-    if [ "${checksum_error}" = "invalid" ]; then
-        err "Invalid Docker Compose checksum downloaded from: ${checksum_url}"
-    elif [ "${checksum_error}" = "download" ]; then
-        err "Failed to download Docker Compose checksum from: ${checksum_url}"
-    else
-        err "Docker Compose binary checksum verification failed for: ${checksum_url}"
-    fi
+    err "Docker Compose binary checksum verification failed for: ${checksum_url}"
     return 3
 }
 

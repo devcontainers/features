@@ -12,6 +12,9 @@ HL="\033[1;33m"
 N="\033[0;37m"
 DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT=3
 DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS=2
+DOCKER_COMPOSE_DOWNLOAD_CONNECT_TIMEOUT_SECONDS=10
+DOCKER_COMPOSE_BINARY_DOWNLOAD_MAX_TIME_SECONDS=300
+DOCKER_COMPOSE_CHECKSUM_DOWNLOAD_MAX_TIME_SECONDS=30
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker feature${N}"
 check "docker-compose" bash -c "docker-compose version"
 
@@ -25,6 +28,7 @@ case "${architecture}" in
 esac
 
 docker_compose_path="/usr/local/bin/docker-compose"
+docker_home="/usr/libexec/docker"
 cli_plugins_dir="${docker_home}/cli-plugins"
 
 # Figure out correct version of a three part version number is not passed
@@ -164,100 +168,38 @@ install_docker_compose() {
     fi
 }
 
-download_and_verify_docker_compose() {
-  local binary_url=$1
-  local checksum_url=$2
-  local docker_compose_path=$3
-  local checksum_file
-  local checksum
-  local binary_downloaded=false
-  local checksum_downloaded=false
-  local checksum_error=""
-  local retry_attempt=1
-  local retry_delay=$DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS
-  local max_attempts=$((DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT + 1))
-
-  checksum_file="$(mktemp)"
-  while [ "${retry_attempt}" -le "${max_attempts}" ]; do
-    checksum_error=""
-    if [ "${binary_downloaded}" != "true" ]; then
-      rm -f "${docker_compose_path}"
-      if curl -fsSL "${binary_url}" -o "${docker_compose_path}"; then
-        binary_downloaded=true
-      elif [ "${retry_attempt}" -eq "${max_attempts}" ]; then
-        rm -f "${checksum_file}"
-        echo "(!) Failed to download Docker Compose binary from: ${binary_url}" >&2
-        return 2
-      fi
+# Use the production download helpers from the installer under test instead of a copy,
+# so this scenario exercises the same retry and checksum logic that the feature ships.
+installer="$(find "${PWD}/.devcontainer" -type f -name install.sh -path "*/docker-in-docker*/install.sh" -print -quit 2>/dev/null)"
+if [ -z "${installer}" ]; then
+    err "Unable to locate the docker-in-docker installer in the scenario workspace"
+    exit 1
+fi
+# shellcheck disable=SC1090
+source <(sed -n \
+    -e '/^download_with_retry() {/,/^}/p' \
+    -e '/^is_sha256_checksum_file() {/,/^}/p' \
+    -e '/^download_and_verify_docker_compose() {/,/^}/p' \
+    "${installer}")
+for helper in download_with_retry is_sha256_checksum_file download_and_verify_docker_compose; do
+    if ! type "${helper}" > /dev/null 2>&1; then
+        err "${helper} not found in ${installer}"
+        exit 1
     fi
-
-    if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" != "true" ]; then
-      if curl -fsSL "${checksum_url}" -o "${checksum_file}"; then
-        checksum="$(awk 'NR == 1 {print $1}' "${checksum_file}")"
-        if echo "${checksum}" | grep -Eq '^[0-9A-Fa-f]{64}$'; then
-          checksum_downloaded=true
-          checksum_error=""
-        else
-          checksum_error="invalid"
-        fi
-      else
-        checksum_error="download"
-      fi
-    fi
-
-    if [ "${binary_downloaded}" = "true" ] && [ "${checksum_downloaded}" = "true" ]; then
-      if printf '%s  %s\n' "${checksum}" "${docker_compose_path}" | sha256sum -c -; then
-        if ! chmod +x "${docker_compose_path}"; then
-          rm -f "${checksum_file}"
-          return 1
-        fi
-        rm -f "${checksum_file}"
-        return 0
-      fi
-      checksum_error="mismatch"
-      binary_downloaded=false
-      rm -f "${docker_compose_path}"
-    fi
-
-    if [ "${retry_attempt}" -lt "${max_attempts}" ]; then
-      if [ "${checksum_error}" = "mismatch" ]; then
-        echo "(*) Docker Compose checksum mismatch; retrying binary download in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
-      elif [ "${binary_downloaded}" != "true" ]; then
-        echo "(*) Docker Compose binary download failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
-      elif [ "${checksum_downloaded}" != "true" ]; then
-        echo "(*) Docker Compose checksum download or validation failed; retrying in ${retry_delay} seconds (${retry_attempt}/${DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT})..." >&2
-      fi
-      sleep "${retry_delay}"
-      retry_delay=$((retry_delay * 2))
-    fi
-    retry_attempt=$((retry_attempt + 1))
-  done
-
-  rm -f "${checksum_file}"
-  if [ "${binary_downloaded}" != "true" ] && [ "${checksum_downloaded}" != "true" ]; then
-    echo "(!) Failed to download Docker Compose binary from: ${binary_url}" >&2
-    return 2
-  fi
-  if [ "${checksum_error}" = "invalid" ]; then
-    echo "(!) Invalid Docker Compose checksum downloaded from: ${checksum_url}" >&2
-  elif [ "${checksum_error}" = "download" ]; then
-    echo "(!) Failed to download Docker Compose checksum from: ${checksum_url}" >&2
-  else
-    echo "(!) Docker Compose binary checksum verification failed for: ${checksum_url}" >&2
-  fi
-  return 3
-}
+done
 
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker test ( installing by github api ) ${N}"
-install_docker_compose "install_from_github_api_valid"
+install_docker_compose "install_from_github_api_valid" || exit $?
 mkdir -p ${cli_plugins_dir}
 cp ${docker_compose_path} ${cli_plugins_dir}
 
 check "docker-compose" bash -c "docker-compose version"
 
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker test ( installing by find_prev_version_from_git_tags ) ${N}"
-install_docker_compose
+install_docker_compose || exit $?
 mkdir -p ${cli_plugins_dir}
 cp ${docker_compose_path} ${cli_plugins_dir}
 
 check "docker-compose" bash -c "docker-compose version"
+
+reportResults
