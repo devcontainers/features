@@ -740,11 +740,8 @@ fallback_compose(){
         "${docker_compose_path}"
 }
 
-# Generic helper (no feature-specific variables): download a URL to a file with caller-provided retry settings.
+# Generic downloader with configurable retries, timeouts, optional validation, and preserved temp files; tracks attempts and returns 0 (success), curl's exit code (download failure), or 1 (validation failure).
 # Usage: download_with_retry <url> <destination> <description> <max_attempts> <initial_delay> <connect_timeout> <max_time> [validator]
-# The optional validator is a command run as "<validator> <destination>"; a non-zero result counts as a failed attempt.
-# On failure the destination is truncated, not deleted, so a caller-reserved temp file (mktemp) stays reserved.
-# Sets DOWNLOAD_WITH_RETRY_ATTEMPTS to the number of attempts made. Returns 0, curl's exit code, or 1 for a failed validation.
 download_with_retry() {
     local url="$1"
     local destination="$2"
@@ -790,9 +787,7 @@ is_sha256_checksum_file() {
     awk 'NR == 1 {print $1}' "$1" | grep -Eq '^[0-9A-Fa-f]{64}$'
 }
 
-# Download the Docker Compose binary and its .sha256, then verify it.
-# Binary and checksum have independent retry budgets; a valid checksum is kept across binary re-downloads.
-# Returns 0 on success, 1 if chmod fails, 2 if the binary cannot be downloaded, 3 for any checksum failure.
+# Downloads and verifies Docker Compose binary and .sha256 with independent retries, reusing valid checksums; returns 0 (success), 1 (chmod failure), 2 (binary download failure), or 3 (checksum failure).
 download_and_verify_docker_compose() {
     local binary_url=$1
     local checksum_url=$2
@@ -870,10 +865,7 @@ if [ "${DOCKER_DASH_COMPOSE_VERSION}" != "none" ]; then
             err "Docker compose v1 is unavailable for 'bookworm' on Arm64. Kindly switch to use v2"
             exit 1
         else
-            # Use pip (inside an isolated venv) to get a version that runs on this architecture.
-            # A dedicated venv avoids PEP 668 "externally-managed-environment" errors on newer
-            # distros (Debian trixie, Ubuntu noble, etc.) and guarantees we do not modify or
-            # shadow the distro-managed system Python site-packages.
+            # For avoiding PEP 668 errors and changes to distro-managed Python packages, pip has to be used in an isolated venv for architecture-compatible installation, avoiding PEP 668 errors and changes to distro-managed Python packages.
             check_packages python3-minimal python3-pip libffi-dev python3-venv
             echo "(*) Installing docker compose v1 via pip into an isolated virtualenv..."
 

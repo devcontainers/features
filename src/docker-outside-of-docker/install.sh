@@ -322,11 +322,8 @@ install_compose_fallback(){
         "${docker_compose_path}"
 }
 
-# Generic helper (no feature-specific variables): download a URL to a file with caller-provided retry settings.
+# Generic downloader with configurable retries, timeouts, optional validation, and preserved temp files; tracks attempts and returns 0 (success), curl's exit code (download failure), or 1 (validation failure).
 # Usage: download_with_retry <url> <destination> <description> <max_attempts> <initial_delay> <connect_timeout> <max_time> [validator]
-# The optional validator is a command run as "<validator> <destination>"; a non-zero result counts as a failed attempt.
-# On failure the destination is truncated, not deleted, so a caller-reserved temp file (mktemp) stays reserved.
-# Sets DOWNLOAD_WITH_RETRY_ATTEMPTS to the number of attempts made. Returns 0, curl's exit code, or 1 for a failed validation.
 download_with_retry() {
     local url="$1"
     local destination="$2"
