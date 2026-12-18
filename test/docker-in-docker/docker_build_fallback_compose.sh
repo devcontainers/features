@@ -10,6 +10,11 @@ err() {
 
 HL="\033[1;33m"
 N="\033[0;37m"
+DOCKER_COMPOSE_DOWNLOAD_RETRY_COUNT=3
+DOCKER_COMPOSE_DOWNLOAD_RETRY_DELAY_SECONDS=2
+DOCKER_COMPOSE_DOWNLOAD_CONNECT_TIMEOUT_SECONDS=10
+DOCKER_COMPOSE_BINARY_DOWNLOAD_MAX_TIME_SECONDS=300
+DOCKER_COMPOSE_CHECKSUM_DOWNLOAD_MAX_TIME_SECONDS=30
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker feature${N}"
 check "docker-compose" bash -c "docker-compose version"
 
@@ -23,6 +28,7 @@ case "${architecture}" in
 esac
 
 docker_compose_path="/usr/local/bin/docker-compose"
+docker_home="/usr/libexec/docker"
 cli_plugins_dir="${docker_home}/cli-plugins"
 
 # Figure out correct version of a three part version number is not passed
@@ -139,7 +145,10 @@ install_using_get_previous_version() {
     echo -e "\n(!) Failed to fetch the latest artifacts for docker-compose v${compose_version}..."
     get_previous_version "$url" "$repo_url" compose_version "$mode"
     echo -e "\nAttempting to install v${compose_version}"
-    curl -fsSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" -o ${docker_compose_path}
+    download_and_verify_docker_compose \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" \
+        "${docker_compose_path}"
 }
 
 install_docker_compose() {
@@ -147,25 +156,50 @@ install_docker_compose() {
     compose_version="2.25.xyz"
     docker_compose_url="https://github.com/docker/compose"
     echo "(*) Installing docker-compose ${compose_version}..."
-    curl -fsSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" -o ${docker_compose_path} || install_using_get_previous_version "$docker_compose_url" "$mode"
+    compose_download_status=0
+    download_and_verify_docker_compose \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}" \
+        "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" \
+        "${docker_compose_path}" || compose_download_status=$?
+    if [ "${compose_download_status}" -eq 2 ]; then
+        install_using_get_previous_version "$docker_compose_url" "$mode"
+    elif [ "${compose_download_status}" -ne 0 ]; then
+        return "${compose_download_status}"
+    fi
 }
 
-chmod +x ${docker_compose_path}
-
-# Download the SHA256 checksum
-DOCKER_COMPOSE_SHA256="$(curl -sSL "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-${target_compose_arch}.sha256" | awk '{print $1}')"
-echo "${DOCKER_COMPOSE_SHA256}  ${docker_compose_path}" > docker-compose.sha256sum
-sha256sum -c docker-compose.sha256sum --ignore-missing
-
-mkdir -p ${cli_plugins_dir}
-cp ${docker_compose_path} ${cli_plugins_dir}
+# Use the production download helpers from the installer under test instead of a copy,
+# so this scenario exercises the same retry and checksum logic that the feature ships.
+installer="$(find "${PWD}/.devcontainer" -type f -name install.sh -path "*/docker-in-docker*/install.sh" -print -quit 2>/dev/null)"
+if [ -z "${installer}" ]; then
+    err "Unable to locate the docker-in-docker installer in the scenario workspace"
+    exit 1
+fi
+# shellcheck disable=SC1090
+source <(sed -n \
+    -e '/^download_with_retry() {/,/^}/p' \
+    -e '/^is_sha256_checksum_file() {/,/^}/p' \
+    -e '/^download_and_verify_docker_compose() {/,/^}/p' \
+    "${installer}")
+for helper in download_with_retry is_sha256_checksum_file download_and_verify_docker_compose; do
+    if ! type "${helper}" > /dev/null 2>&1; then
+        err "${helper} not found in ${installer}"
+        exit 1
+    fi
+done
 
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker test ( installing by github api ) ${N}"
-install_docker_compose "install_from_github_api_valid"
+install_docker_compose "install_from_github_api_valid" || exit $?
+mkdir -p ${cli_plugins_dir}
+cp ${docker_compose_path} ${cli_plugins_dir}
 
 check "docker-compose" bash -c "docker-compose version"
 
 echo -e "\n👉${HL} docker-compose version as installed by docker-in-docker test ( installing by find_prev_version_from_git_tags ) ${N}"
-install_docker_compose
+install_docker_compose || exit $?
+mkdir -p ${cli_plugins_dir}
+cp ${docker_compose_path} ${cli_plugins_dir}
 
 check "docker-compose" bash -c "docker-compose version"
+
+reportResults
