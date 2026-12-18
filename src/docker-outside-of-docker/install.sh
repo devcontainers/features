@@ -369,9 +369,7 @@ is_sha256_checksum_file() {
     awk 'NR == 1 {print $1}' "$1" | grep -Eq '^[0-9A-Fa-f]{64}$'
 }
 
-# Download the Docker Compose binary and its .sha256, then verify it.
-# Binary and checksum have independent retry budgets; a valid checksum is kept across binary re-downloads.
-# Returns 0 on success, 1 if chmod fails, 2 if the binary cannot be downloaded, 3 for any checksum failure.
+# Downloads and verifies Docker Compose binary and .sha256 with independent retries, reusing valid checksums; returns 0 (success), 1 (chmod failure), 2 (binary download failure), or 3 (checksum failure).
 download_and_verify_docker_compose() {
     local binary_url=$1
     local checksum_url=$2
