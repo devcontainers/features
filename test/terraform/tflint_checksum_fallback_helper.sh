@@ -19,6 +19,142 @@ prepare_tflint_fixtures() {
     done
 }
 
+prepare_hashicorp_signature_functions() {
+    local installer=$1
+    local functions_file=$2
+    sed -n '/^get_gpg_key_servers() {/,/^# Figure out correct version/p' "${installer}" | sed '$d' > "${functions_file}"
+    sed -n '/^verify_signature() {/,/^mkdir -p \/tmp\/tf-downloads/p' "${installer}" | sed '$d' >> "${functions_file}"
+}
+
+run_hashicorp_signature_case() {
+    local functions_file=$1
+    local installer=$2
+    local mode=$3
+    local operation=$4
+    local marker=$5
+    local gpg_home
+    local result
+    gpg_home=$(mktemp -d "${test_root}/gnupg.XXXXXX")
+    if HASHICORP_TEST_GNUPGHOME="${gpg_home}" bash -e -c '
+        source "$1"
+        HASHICORP_TEST_MODE=$3
+        HASHICORP_TEST_MARKER=$5
+        TERRAFORM_GPG_KEY="34365D9472D7468F"
+        TERRAFORM_GPG_KEY_ID="72D7468F"
+        TERRAFORM_GPG_FINGERPRINT="C874011F0AB405110D02105534365D9472D7468F"
+        HASHICORP_RELEASES_URL="https://releases.example.invalid"
+        IS_GPG_NEW=0
+        case "$3" in
+            keybase-*) IS_GPG_NEW=1 ;;
+        esac
+
+        get_gpg_key_servers() {
+            printf "%s\n" "keyserver hkps://keys.example.invalid"
+        }
+
+        curl() {
+            local url
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    https://*) url=$1 ;;
+                esac
+                shift
+            done
+            if [ "${HASHICORP_TEST_MODE}" = keybase-curl-failure ] && [[ "${url}" = *keybase* ]]; then
+                return 22
+            fi
+            return 0
+        }
+
+        gpg() {
+            case "$1" in
+                --with-colons)
+                    case "${HASHICORP_TEST_MODE}" in
+                        fingerprint-missing) return 0 ;;
+                        fingerprint-mismatch) printf "%s\n" "fpr:::::::::0000000000000000000000000000000000000000" ;;
+                        *) printf "%s\n" "fpr:::::::::C874011F0AB405110D02105534365D9472D7468F" ;;
+                    esac
+                    ;;
+                --import)
+                    [ "${HASHICORP_TEST_MODE}" != keybase-import-failure ]
+                    ;;
+                -q)
+                    case "${HASHICORP_TEST_MODE}" in
+                        keyserver-import-failure) return 1 ;;
+                    esac
+                    return 0
+                    ;;
+                --verify)
+                    case "${HASHICORP_TEST_MODE}" in
+                        *signature-failure) return 1 ;;
+                    esac
+                    return 0
+                    ;;
+            esac
+        }
+
+        xargs() {
+            while [ "$#" -gt 0 ] && [ "$1" != gpg ]; do shift; done
+            [ "$#" -gt 0 ] || return 1
+            shift
+            gpg "$@"
+        }
+
+        sleep() { :; }
+        dig() { printf "%s\n" "192.0.2.1"; }
+        mkdir() {
+            GNUPGHOME="${HASHICORP_TEST_GNUPGHOME}"
+            command mkdir -p "${GNUPGHOME}"
+        }
+        chmod() { :; }
+        unzip() { touch "${HASHICORP_TEST_MARKER}"; }
+        mv() { touch "${HASHICORP_TEST_MARKER}"; }
+
+        case "$4" in
+            fingerprint)
+                verify_gpg_key_fingerprint "${TERRAFORM_GPG_KEY}" "${TERRAFORM_GPG_FINGERPRINT}"
+                ;;
+            receive)
+                receive_gpg_keys TERRAFORM_GPG_KEY
+                ;;
+            terraform)
+                TERRAFORM_SHA256=automatic
+                TERRAFORM_VERSION=1.2.3
+                architecture=amd64
+                terraform_filename="terraform_${TERRAFORM_VERSION}_linux_${architecture}.zip"
+                source <(sed -n '\''/^if \[ "${TERRAFORM_SHA256}" != "dev-mode" \]; then/,/^install_tflint() {/p'\'' "$2" | sed '\''$d'\'')
+                ;;
+            sentinel)
+                INSTALL_SENTINEL=true
+                SENTINEL_SHA256=automatic
+                SENTINEL_VERSION=1.2.3
+                architecture=amd64
+                find_sentinel_version_from_url() { SENTINEL_VERSION=1.2.3; }
+                source <(sed -n '\''/^if \[ "${INSTALL_SENTINEL}" = "true" \]; then/,/^install_tfsec() {/p'\'' "$2" | sed '\''$d'\'')
+                ;;
+            *) return 1 ;;
+        esac
+    ' bash "${functions_file}" "${installer}" "${mode}" "${operation}" "${marker}"; then
+        result=0
+    else
+        result=$?
+    fi
+    rm -rf "${gpg_home}"
+    return "${result}"
+}
+
+check_hashicorp_signature_rejected() {
+    local mode=$1
+    local operation=$2
+    local marker="${test_root}/${mode}-${operation}.installed"
+    rm -f "${marker}"
+    if run_hashicorp_signature_case "${test_root}/hashicorp-signature-functions.sh" "${installer}" \
+        "${mode}" "${operation}" "${marker}" > /dev/null 2>&1; then
+        return 1
+    fi
+    [ ! -e "${marker}" ]
+}
+
 run_tflint_case() {
     bash -e -c 'source "$1"; installer=$2; test_root=$3; architecture=$4; TFLINT_FILENAME=$5; execute_tflint_case "$6"' \
         bash "$(realpath "${BASH_SOURCE[0]}")" "${installer}" "${test_root}" "${architecture}" "${TFLINT_FILENAME}" "$1"
