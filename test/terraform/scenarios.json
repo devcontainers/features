@@ -105,7 +105,15 @@
         }
     },
     "terraform_signature_verification_test": {
-        "image": "mcr.microsoft.com/devcontainers/base:jammy",
+        "image": "mcr.microsoft.com/devcontainers/base:noble",
+        "features": {
+            "terraform": {
+                "version": "latest"
+            }
+        }
+    },
+    "terraform_signature_verification_test_resolute": {
+        "image": "mcr.microsoft.com/devcontainers/base:resolute",
         "features": {
             "terraform": {
                 "version": "latest"
