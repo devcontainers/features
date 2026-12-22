@@ -10,7 +10,7 @@
     }
   },
   "install_powershell_fallback_test": {
-    "image": "mcr.microsoft.com/devcontainers/base:noble",
+    "image": "mcr.microsoft.com/devcontainers/base:resolute",
     "features": {
       "powershell": {
         "modules": "az.resources, az.storage",
