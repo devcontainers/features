@@ -11,7 +11,7 @@ check "az.storage" pwsh -Command "(Get-Module -ListAvailable -Name Az.Storage).V
 check "profile" pwsh -Command "if (\$null -eq \$env:ProfileLoaded) { echo 'Not set!'; exit 1 } else { if ( [bool]\$env:ProfileLoaded ) { echo 'Profile loaded.'; exit 0 } else { echo 'False value!'; exit 1 } }"
 
 check "Powershell version as installed by feature" bash -c "pwsh --version"
-check "unused PowerShell copy is absent" test ! -e /root/powershell
+check "unused PowerShell copy is absent" sudo test ! -e /root/powershell
 
 . /etc/os-release
 architecture="$(dpkg --print-architecture)"
