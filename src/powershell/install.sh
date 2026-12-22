@@ -376,6 +376,30 @@ install_pwsh() {
     curl -sSL -o "${powershell_filename}" "https://github.com/PowerShell/PowerShell/releases/download/v${POWERSHELL_VERSION}/${powershell_filename}"
 }
 
+verify_powershell_archive() {
+    local checksums_file="hashes.sha256"
+    local checksums
+    local archive_checksum
+
+    curl -fsSL -o "${checksums_file}" "https://github.com/PowerShell/PowerShell/releases/download/v${POWERSHELL_VERSION}/${checksums_file}"
+    if [ "$(od -An -tx1 -N2 "${checksums_file}" | tr -d ' \n')" = "fffe" ]; then
+        if ! checksums="$(iconv -f UTF-16 -t UTF-8 "${checksums_file}")"; then
+            echo "(!) Failed to decode SHA256 checksums for PowerShell v${POWERSHELL_VERSION}."
+            return 1
+        fi
+    else
+        checksums="$(cat "${checksums_file}")"
+    fi
+    archive_checksum="$(printf '%s\n' "${checksums}" | awk -v filename="${powershell_filename}" '{ sub(/\r$/, "", $2); if ($2 == filename || $2 == "*" filename) { print; exit } }')"
+    if [ -z "${archive_checksum}" ]; then
+        echo "(!) SHA256 checksum for ${powershell_filename} was not found."
+        return 1
+    fi
+
+    echo "SHA256: ${archive_checksum%% *}"
+    printf '%s\n' "${archive_checksum}" | sha256sum -c -
+}
+
 install_using_github() {
     # Fall back on direct download if no apt package exists in microsoft pool
     if command -v apt-get > /dev/null 2>&1; then
@@ -407,18 +431,7 @@ install_using_github() {
         install_prev_pwsh $pwsh_url
     fi
     
-    # download the latest version of powershell and extracting the file to powershell directory
-    wget https://github.com/PowerShell/PowerShell/releases/download/v${POWERSHELL_VERSION}/${powershell_filename}
-    mkdir ~/powershell
-    tar -xvf ${powershell_filename} -C ~/powershell
-
-    powershell_archive_sha256="$(cat release.html | tr '\n' ' ' | sed 's|<[^>]*>||g' | grep -oP "${powershell_filename}\s+\K[0-9a-fA-F]{64}" || echo '')"
-    if [ -z "${powershell_archive_sha256}" ]; then
-        echo "(!) WARNING: Failed to retrieve SHA256 for archive. Skipping validaiton."
-    else
-        echo "SHA256: ${powershell_archive_sha256}"
-        echo "${powershell_archive_sha256} *${powershell_filename}" | sha256sum -c -
-    fi
+    verify_powershell_archive
     tar xf "${powershell_filename}" -C "${powershell_target_path}"
     chmod 755 "${powershell_target_path}/pwsh"
     ln -sf "${powershell_target_path}/pwsh" /usr/bin/pwsh
