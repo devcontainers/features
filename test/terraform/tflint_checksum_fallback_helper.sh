@@ -107,6 +107,8 @@ run_hashicorp_signature_case() {
             command mkdir -p "${GNUPGHOME}"
         }
         chmod() { :; }
+        sha256sum() { :; }
+        shasum() { :; }
         unzip() { touch "${HASHICORP_TEST_MARKER}"; }
         mv() { touch "${HASHICORP_TEST_MARKER}"; }
 
