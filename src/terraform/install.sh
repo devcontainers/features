@@ -41,7 +41,9 @@ if [ -n "${CUSTOM_DOWNLOAD_SERVER}" ]; then
     HASHICORP_RELEASES_URL="${CUSTOM_DOWNLOAD_SERVER}"
 fi
 
-TERRAFORM_GPG_KEY="72D7468F"
+TERRAFORM_GPG_KEY="34365D9472D7468F"
+TERRAFORM_GPG_KEY_ID="72D7468F"
+TERRAFORM_GPG_FINGERPRINT="C874011F0AB405110D02105534365D9472D7468F"
 TFLINT_GPG_KEY_URI="https://raw.githubusercontent.com/terraform-linters/tflint/v0.46.1/8CE69160EB3F2FE9.key"
 KEYSERVER_PROXY="${HTTPPROXY:-"${HTTP_PROXY:-""}"}"
 
@@ -97,7 +99,18 @@ get_gpg_key_servers() {
     fi
 }
 
-# Import the specified key in a variable name passed in as 
+verify_gpg_key_fingerprint() {
+    local key=$1
+    local expected_fingerprint=$2
+    local actual_fingerprint
+    actual_fingerprint="$(gpg --with-colons --fingerprint "${key}" | awk -F: '$1 == "fpr" { print $10; exit }')"
+    if [ "${actual_fingerprint}" != "${expected_fingerprint}" ]; then
+        echo "(!) GPG key fingerprint does not match the expected HashiCorp fingerprint."
+        return 1
+    fi
+}
+
+# Import the specified key in a variable name passed in as
 receive_gpg_keys() {
     local keys=${!1}
     local keyring_args=""
@@ -118,17 +131,13 @@ receive_gpg_keys() {
     mkdir -p ${GNUPGHOME}
     chmod 700 ${GNUPGHOME}
     
-    # Special handling for HashiCorp GPG key on Ubuntu Noble
+    # Special handling for HashiCorp GPG key on systems with the new GPG format
     if [ "$IS_GPG_NEW" -eq 1 ] && [ "$keys" = "$TERRAFORM_GPG_KEY" ]; then
-        echo "(*) Ubuntu Noble detected, using Keybase for HashiCorp GPG key import...."
-        curl -fsSL https://keybase.io/hashicorp/pgp_keys.asc | gpg --import
-        if ! gpg --list-keys "${TERRAFORM_GPG_KEY}" > /dev/null 2>&1; then
-            gpg --list-keys
-            echo "(*) Warning: HashiCorp GPG key not found in keyring after import."
-            echo "    Continuing installation without GPG verification on Ubuntu Noble."
-            echo "    This is expected behavior for Ubuntu Noble due to keyserver issues."
-            return 1  # Return failure to indicate GPG verification should be skipped
-        fi
+        echo "(*) New GPG format detected, using Keybase for HashiCorp GPG key import...."
+        local key_file="${GNUPGHOME}/hashicorp.asc"
+        curl -fsSL -o "${key_file}" https://keybase.io/hashicorp/pgp_keys.asc
+        gpg --import "${key_file}"
+        verify_gpg_key_fingerprint "${TERRAFORM_GPG_KEY}" "${TERRAFORM_GPG_FINGERPRINT}"
         return 0
     fi
 
@@ -170,6 +179,9 @@ receive_gpg_keys() {
     if [ "${gpg_ok}" = "false" ]; then
         echo "(!) Failed to get gpg key."
         exit 1
+    fi
+    if [ "$keys" = "$TERRAFORM_GPG_KEY" ]; then
+        verify_gpg_key_fingerprint "${TERRAFORM_GPG_KEY}" "${TERRAFORM_GPG_FINGERPRINT}"
     fi
 }
 
@@ -408,15 +420,10 @@ verify_signature() {
     local verify_result=0
 
     receive_gpg_keys "$gpg_key"
-    verify_result=$?
-    if [ $verify_result -ne 0 ] && [ "$IS_GPG_NEW" -eq 1 ]; then
-        echo "Skipping the gpg key validation for ubuntu noble as unable to import the key."
-        return 1
-    fi
     curl -sSL -o "$sha256sums_file" "$sha256sums_url"
     curl -sSL -o "$sig_file" "$sig_url"
 
-    # Try GPG verification, but don't fail on Noble
+    # Verify the signature against the imported and fingerprint-checked key
     gpg --verify "$sig_file" "$sha256sums_file"
     verify_result=$?
     if [ $verify_result -ne 0 ]; then
@@ -437,25 +444,9 @@ if grep -q "The specified key does not exist." "${terraform_filename}"; then
 fi
 if [ "${TERRAFORM_SHA256}" != "dev-mode" ]; then
     if [ "${TERRAFORM_SHA256}" = "automatic" ]; then
-        # For Ubuntu Noble, try GPG verification but continue if it fails
-        if [ "$IS_GPG_NEW" -eq 1 ]; then
-            echo "(*) Ubuntu Noble detected - attempting GPG verification with fallback..."
-            set +e
-            sha256sums_url="${HASHICORP_RELEASES_URL}/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_SHA256SUMS"
-            sig_url="${HASHICORP_RELEASES_URL}/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_SHA256SUMS.${TERRAFORM_GPG_KEY}.sig"
-            verify_signature TERRAFORM_GPG_KEY "$sha256sums_url" "$sig_url" "terraform_SHA256SUMS" "terraform_SHA256SUMS.sig"
-            verify_result=$?
-            set -e
-            if [ $verify_result -ne 0 ]; then
-                echo "(*) GPG verification failed on Ubuntu Noble, but continuing installation."
-                echo "    Downloading checksums for basic integrity check..."
-                curl -sSL -o terraform_SHA256SUMS "${HASHICORP_RELEASES_URL}/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_SHA256SUMS"
-            fi
-        else
-            sha256sums_url="${HASHICORP_RELEASES_URL}/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_SHA256SUMS"
-            sig_url="${HASHICORP_RELEASES_URL}/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_SHA256SUMS.${TERRAFORM_GPG_KEY}.sig"
-            verify_signature TERRAFORM_GPG_KEY "$sha256sums_url" "$sig_url" "terraform_SHA256SUMS" "terraform_SHA256SUMS.sig"
-        fi
+        sha256sums_url="${HASHICORP_RELEASES_URL}/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_SHA256SUMS"
+        sig_url="${HASHICORP_RELEASES_URL}/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_SHA256SUMS.${TERRAFORM_GPG_KEY_ID}.sig"
+        verify_signature TERRAFORM_GPG_KEY "$sha256sums_url" "$sig_url" "terraform_SHA256SUMS" "terraform_SHA256SUMS.sig"
     else
         echo "${TERRAFORM_SHA256} *${terraform_filename}" > terraform_SHA256SUMS
     fi
@@ -602,25 +593,9 @@ if [ "${INSTALL_SENTINEL}" = "true" ]; then
     curl -sSL -o /tmp/tf-downloads/${sentinel_filename} ${sentinel_releases_url}/${SENTINEL_VERSION}/${sentinel_filename}
     if [ "${SENTINEL_SHA256}" != "dev-mode" ]; then
         if [ "${SENTINEL_SHA256}" = "automatic" ]; then
-            # For Ubuntu Noble, try GPG verification but continue if it fails
-            if [ "$IS_GPG_NEW" -eq 1 ]; then
-                echo "(*) Ubuntu Noble detected - attempting Sentinel GPG verification with fallback..."
-                set +e
-                sha256sums_url="${sentinel_releases_url}/${SENTINEL_VERSION}/sentinel_${SENTINEL_VERSION}_SHA256SUMS"
-                sig_url="${sentinel_releases_url}/${SENTINEL_VERSION}/sentinel_${SENTINEL_VERSION}_SHA256SUMS.${TERRAFORM_GPG_KEY}.sig"
-                verify_signature TERRAFORM_GPG_KEY "$sha256sums_url" "$sig_url" "sentinel_checksums.txt" "sentinel_checksums.txt.sig"
-                verify_result=$?
-                set -e
-                if [ $verify_result -ne 0 ]; then
-                    echo "(*) GPG verification failed on Ubuntu Noble, but continuing installation."
-                    echo "    Downloading checksums for basic integrity check..."
-                    curl -sSL -o sentinel_checksums.txt "${sentinel_releases_url}/${SENTINEL_VERSION}/sentinel_${SENTINEL_VERSION}_SHA256SUMS"
-                fi
-            else
-                sha256sums_url="${sentinel_releases_url}/${SENTINEL_VERSION}/sentinel_${SENTINEL_VERSION}_SHA256SUMS"
-                sig_url="${sentinel_releases_url}/${SENTINEL_VERSION}/sentinel_${SENTINEL_VERSION}_SHA256SUMS.${TERRAFORM_GPG_KEY}.sig"
-                verify_signature TERRAFORM_GPG_KEY "$sha256sums_url" "$sig_url" "sentinel_checksums.txt" "sentinel_checksums.txt.sig"
-            fi
+            sha256sums_url="${sentinel_releases_url}/${SENTINEL_VERSION}/sentinel_${SENTINEL_VERSION}_SHA256SUMS"
+            sig_url="${sentinel_releases_url}/${SENTINEL_VERSION}/sentinel_${SENTINEL_VERSION}_SHA256SUMS.${TERRAFORM_GPG_KEY_ID}.sig"
+            verify_signature TERRAFORM_GPG_KEY "$sha256sums_url" "$sig_url" "sentinel_checksums.txt" "sentinel_checksums.txt.sig"
             # Verify the SHASUM matches the archive
             shasum -a 256 --ignore-missing -c sentinel_checksums.txt            
         else

@@ -10,6 +10,7 @@ installer="${TFLINT_TEST_INSTALLER:-/usr/local/share/terraform/install.sh}"
 test_root=$(mktemp -d)
 trap 'rm -rf "${test_root}"' EXIT
 prepare_tflint_fixtures
+prepare_hashicorp_signature_functions "${installer}" "${test_root}/hashicorp-signature-functions.sh"
 
 check "available checksums install the requested release" check_tflint_installation success 0.60.0
 check "missing checksums install the previous release" check_tflint_installation missing 0.59.1
@@ -30,5 +31,28 @@ check "unchanged previous version stops after one attempt" \
     test "$(wc -l < "${test_root}/stalled/fallbacks")" -eq 1
 check "exhausted fallback reports a useful error" \
     grep -F 'Unable to find a tflint release with downloadable checksums.' "${test_root}/stalled.log"
+
+check "matching HashiCorp fingerprint is accepted" \
+    run_hashicorp_signature_case "${test_root}/hashicorp-signature-functions.sh" "${installer}" matching fingerprint ""
+check "mismatched HashiCorp fingerprint is rejected" \
+    check_hashicorp_signature_rejected fingerprint-mismatch fingerprint
+check "missing HashiCorp fingerprint is rejected" \
+    check_hashicorp_signature_rejected fingerprint-missing fingerprint
+check "Keybase key import and matching fingerprint succeed" \
+    run_hashicorp_signature_case "${test_root}/hashicorp-signature-functions.sh" "${installer}" keybase-success receive ""
+check "keyserver key import and matching fingerprint succeed" \
+    run_hashicorp_signature_case "${test_root}/hashicorp-signature-functions.sh" "${installer}" keyserver-success receive ""
+check "Keybase import failure is rejected" \
+    check_hashicorp_signature_rejected keybase-import-failure receive
+check "keyserver import failure is rejected" \
+    check_hashicorp_signature_rejected keyserver-import-failure receive
+check "Terraform signature failure prevents installation via Keybase" \
+    check_hashicorp_signature_rejected keybase-signature-failure terraform
+check "Terraform signature failure prevents installation via keyserver" \
+    check_hashicorp_signature_rejected keyserver-signature-failure terraform
+check "Sentinel signature failure prevents installation via Keybase" \
+    check_hashicorp_signature_rejected keybase-signature-failure sentinel
+check "Sentinel signature failure prevents installation via keyserver" \
+    check_hashicorp_signature_rejected keyserver-signature-failure sentinel
 
 reportResults
