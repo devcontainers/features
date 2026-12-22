@@ -104,6 +104,14 @@
             }
         }
     },
+    "terraform_signature_verification_test": {
+        "image": "mcr.microsoft.com/devcontainers/base:jammy",
+        "features": {
+            "terraform": {
+                "version": "latest"
+            }
+        }
+    },
     "terragrunt_fallback_test": {
         "image": "mcr.microsoft.com/devcontainers/base:jammy",
         "features": {
