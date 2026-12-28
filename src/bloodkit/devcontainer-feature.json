@@ -1,0 +1,15 @@
+{
+    "id": "bloodkit",
+    "version": "1.0.0",
+    "name": "BloodKit (Blood→Wasm release toolkit)",
+    "documentationURL": "https://github.com/z99wE/BloodKit",
+    "description": "Installs BloodKit — a CLI + GitHub Action that packages Blood code as WebAssembly npm modules with JS/TS bindings, ABI compatibility checks, Vite integration, and CI release validation (MIT).",
+    "options": {
+        "version": {
+            "type": "string",
+            "default": "latest",
+            "description": "BloodKit npm version to install"
+        }
+    },
+    "installsAfter": ["ghcr.io/devcontainers/features/node:1"]
+}
