@@ -1,0 +1,15 @@
+{
+  "id": "bloodvessel",
+  "version": "1.0.0",
+  "name": "BloodVessel",
+  "documentationURL": "https://github.com/z99wE/BloodVessel",
+  "description": "Installs BloodVessel — native container engine written in Blood that verifies OCI image artifacts (SHA-256 digest + size), stores them content-addressed, and assembles verified rootfs. Via npm.",
+  "options": {
+    "version": {
+      "type": "string",
+      "proposals": ["latest", "0.1.1"],
+      "default": "latest",
+      "description": "BloodVessel npm version to install"
+    }
+  }
+}
