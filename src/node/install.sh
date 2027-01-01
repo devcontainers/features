@@ -542,7 +542,14 @@ if [ "${INSTALL_TOOLS_FOR_NODE_GYP}" = "true" ]; then
 fi
 
 
+clean_npm_cache() {
+    if bash -c ". '${NVM_DIR}/nvm.sh' && type npm >/dev/null 2>&1"; then
+        su ${USERNAME} -c "umask 0002 && . '${NVM_DIR}/nvm.sh' && npm cache clean --force"
+    fi
+}
+
 # Clean up
+clean_npm_cache
 su ${USERNAME} -c "umask 0002 && . '$NVM_DIR/nvm.sh' && nvm clear-cache"
 clean_up
 
