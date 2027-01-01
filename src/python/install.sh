@@ -130,6 +130,16 @@ clean_up() {
             ;;
     esac
 }
+
+clean_python_artifacts() {
+    for path in "${PYTHON_INSTALL_PATH}" "${PIPX_HOME}" "/usr/local/jupyter"; do
+        if [ -d "${path}" ]; then
+            find "${path}" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+            find "${path}" -type d -name '__pycache__' -prune -exec rm -rf {} +
+        fi
+    done
+}
+
 clean_up
 
 
@@ -771,9 +781,9 @@ install_user_package() {
     PACKAGE="$2"
 
     if [ "$INSTALL_UNDER_ROOT" = true ]; then
-        sudo_if "${PYTHON_SRC}" -m pip install --upgrade --no-cache-dir "$PACKAGE"
+        sudo_if "${PYTHON_SRC}" -m pip install --upgrade --no-cache-dir --no-compile "$PACKAGE"
     else
-        sudo_if "${PYTHON_SRC}" -m pip install --user --upgrade --no-cache-dir "$PACKAGE"
+        sudo_if "${PYTHON_SRC}" -m pip install --user --upgrade --no-cache-dir --no-compile "$PACKAGE"
     fi
 }
 
@@ -1028,7 +1038,7 @@ if [[ "${INSTALL_PYTHON_TOOLS}" = "true" ]] && [[ -n "${PYTHON_SRC}" ]]; then
     # Update pip if not using os provided python
     if [[ -n "${PYTHON_SRC}" ]] && [[ ${PYTHON_VERSION} != "os-provided" ]] && [[ ${PYTHON_VERSION} != "system" ]] && [[ ${PYTHON_VERSION} != "none" ]]; then
         echo "Updating pip..."
-        ${PYTHON_SRC} -m pip install --no-cache-dir --upgrade pip
+        ${PYTHON_SRC} -m pip install --no-cache-dir --no-compile --upgrade pip
     fi
 
     # Install tools
@@ -1039,14 +1049,14 @@ if [[ "${INSTALL_PYTHON_TOOLS}" = "true" ]] && [[ -n "${PYTHON_SRC}" ]]; then
         if python_is_externally_managed ${PYTHON_SRC}; then
             check_packages pipx
         else
-            pip3 install --disable-pip-version-check --no-cache-dir --user pipx 2>&1
-            /tmp/pip-tmp/bin/pipx install --pip-args=--no-cache-dir pipx
+            pip3 install --disable-pip-version-check --no-cache-dir --no-compile --user pipx 2>&1
+            /tmp/pip-tmp/bin/pipx install --pip-args='--no-cache-dir --no-compile' pipx
             PIPX_DIR="/tmp/pip-tmp/bin/"
         fi
     fi
     for util in "${DEFAULT_UTILS[@]}"; do
         if ! type ${util} > /dev/null 2>&1; then
-            "${PIPX_DIR}pipx" install --system-site-packages --pip-args '--no-cache-dir --force-reinstall' ${util}
+            "${PIPX_DIR}pipx" install --system-site-packages --pip-args '--no-cache-dir --no-compile --force-reinstall' ${util}
         else
             echo "${util} already installed. Skipping."
         fi
@@ -1140,6 +1150,7 @@ if [ "${INSTALL_JUPYTERLAB}" = "true" ]; then
 fi
 
 # Clean up
+clean_python_artifacts
 clean_up
 
 echo "Done!"

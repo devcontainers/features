@@ -6,6 +6,8 @@ set -e
 source dev-container-features-test-lib
 
 # Definition specific tests
+check "python bytecode is cleaned" bash -c '! find /usr/local/python /usr/local/py-utils /usr/local/jupyter -type f \( -name "*.pyc" -o -name "*.pyo" \) -print -quit | grep -q .'
+check "python cache directories are cleaned" bash -c '! find /usr/local/python /usr/local/py-utils /usr/local/jupyter -type d -name "__pycache__" -print -quit | grep -q .'
 check "version" python  --version
 check "pip is installed" pip --version
 check "pip is installed" pip3 --version
