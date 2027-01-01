@@ -105,9 +105,24 @@ clean_conda_cache() {
 
     find "${CONDA_DIR}" -type f -name '*.pyc' -delete
     find "${CONDA_DIR}" -type d -name '__pycache__' -prune -exec rm -rf {} +
-    rm -rf "${CONDA_DIR}/pkgs/cache" /root/.cache/pip
+    rm -rf "${CONDA_DIR}/pkgs/cache" /root/.cache/pip /root/.cache/conda /tmp/pip-*
     if [ "${USERNAME}" != "root" ]; then
-        rm -rf "/home/${USERNAME}/.cache/pip"
+        rm -rf "/home/${USERNAME}/.cache/pip" "/home/${USERNAME}/.cache/conda"
+    fi
+
+    # pip can recreate entry points with root ownership when the feature runs
+    # as root, which prevents the target user from updating Conda packages.
+    chown -R "${USERNAME}:conda" "${CONDA_DIR}"
+    chmod -R g+r+w "${CONDA_DIR}"
+    find "${CONDA_DIR}" -type d -print0 | xargs -n 1 -0 chmod g+s
+}
+
+install_conda_pip_package() {
+    PACKAGE="$1"
+    if [ "$(id -u)" -eq 0 ]; then
+        "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir --no-compile "${PACKAGE}"
+    else
+        sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir --no-compile "${PACKAGE}"
     fi
 }
 
@@ -179,8 +194,8 @@ sudo_if "${CONDA_DIR}/bin/conda" install -y -c defaults \
 # Upgrade pip after Conda so the solver cannot downgrade the patched pip version.
 # https://github.com/advisories/GHSA-jp4c-xjxw-mgf9
 # https://github.com/advisories/GHSA-mf9w-mj56-hr94
-sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir pip
-sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir python-dotenv==1.2.2
+install_conda_pip_package pip
+install_conda_pip_package python-dotenv==1.2.2
 
 clean_conda_cache
 
