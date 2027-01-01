@@ -105,9 +105,9 @@ clean_conda_cache() {
 
     find "${CONDA_DIR}" -type f -name '*.pyc' -delete
     find "${CONDA_DIR}" -type d -name '__pycache__' -prune -exec rm -rf {} +
-    rm -rf "${CONDA_DIR}/pkgs/cache" /root/.cache/pip
+    rm -rf "${CONDA_DIR}/pkgs/cache" /root/.cache/pip /root/.cache/conda /tmp/pip-*
     if [ "${USERNAME}" != "root" ]; then
-        rm -rf "/home/${USERNAME}/.cache/pip"
+        rm -rf "/home/${USERNAME}/.cache/pip" "/home/${USERNAME}/.cache/conda"
     fi
 }
 
@@ -179,8 +179,8 @@ sudo_if "${CONDA_DIR}/bin/conda" install -y -c defaults \
 # Upgrade pip after Conda so the solver cannot downgrade the patched pip version.
 # https://github.com/advisories/GHSA-jp4c-xjxw-mgf9
 # https://github.com/advisories/GHSA-mf9w-mj56-hr94
-sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir pip
-sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir python-dotenv==1.2.2
+sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir --no-compile pip
+sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir --no-compile python-dotenv==1.2.2
 
 clean_conda_cache
 

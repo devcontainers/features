@@ -11,6 +11,8 @@ check "if conda-notice.txt exists" cat /usr/local/etc/vscode-dev-containers/cond
 
 # Check env
 check "CONDA_SCRIPT is set correctly" echo $CONDA_SCRIPT | grep "/opt/conda/etc/profile.d/conda.sh"
+check "conda package cache is clean" test ! -d /opt/conda/pkgs/cache
+check "pip cache is clean" bash -c 'test ! -d /root/.cache/pip && test ! -d /root/.cache/conda'
 
 check-version-ge() {
     LABEL=$1
