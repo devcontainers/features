@@ -256,6 +256,8 @@ rm -rf "${GIT_ORYX}"
 # Remove NuGet installed by the build/buildSln.sh
 rm -rf /root/.nuget
 rm -rf /root/.local/share/NuGet
+rm -rf /root/.cache/NuGet
+rm -rf /tmp/NuGetScratchroot /tmp/NuGetScratchroot-*
 
 # Remove dotnet if installed by the oryx feature
 if [[ "${DOTNET_INSTALLATION_PACKAGE}" != "" ]]; then
