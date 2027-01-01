@@ -117,6 +117,15 @@ clean_conda_cache() {
     find "${CONDA_DIR}" -type d -print0 | xargs -n 1 -0 chmod g+s
 }
 
+install_conda_pip_package() {
+    PACKAGE="$1"
+    if [ "$(id -u)" -eq 0 ]; then
+        "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir --no-compile "${PACKAGE}"
+    else
+        sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir --no-compile "${PACKAGE}"
+    fi
+}
+
 # Install Conda if it's missing
 if ! conda --version &> /dev/null ; then
     if ! cat /etc/group | grep -e "^conda:" > /dev/null 2>&1; then
@@ -185,8 +194,8 @@ sudo_if "${CONDA_DIR}/bin/conda" install -y -c defaults \
 # Upgrade pip after Conda so the solver cannot downgrade the patched pip version.
 # https://github.com/advisories/GHSA-jp4c-xjxw-mgf9
 # https://github.com/advisories/GHSA-mf9w-mj56-hr94
-sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir --no-compile pip
-sudo_if "${CONDA_DIR}/bin/python3" -m pip install --upgrade --no-cache-dir --no-compile python-dotenv==1.2.2
+install_conda_pip_package pip
+install_conda_pip_package python-dotenv==1.2.2
 
 clean_conda_cache
 
