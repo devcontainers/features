@@ -49,6 +49,7 @@ check "dynamic-install-assets" bash -c '
 	test -r /opt/tmp/images/constants.yml
 '
 check "source-repository-removed" test ! -e /opt/tmp/oryx-repo
+check "nuget-build-cache-not-retained" bash -c 'test ! -e /root/.nuget && test ! -e /root/.local/share/NuGet && test ! -e /root/.cache/NuGet && test ! -e /tmp/NuGetScratchroot'
 check "build-tools-not-retained" test ! -e /opt/tmp/build/tools
 check "image-definitions-not-retained" test ! -e /opt/tmp/images/build/Dockerfiles
 check "publish-debug-artifacts-not-retained" bash -c 'test -z "$(find /usr/local/buildscriptgen -maxdepth 1 -type f \( -name "*.pdb" -o -name "Microsoft.Oryx.*.xml" -o -name "GenerateBuildScript.xml" \) -print -quit)"'
