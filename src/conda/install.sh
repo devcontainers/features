@@ -109,6 +109,12 @@ clean_conda_cache() {
     if [ "${USERNAME}" != "root" ]; then
         rm -rf "/home/${USERNAME}/.cache/pip" "/home/${USERNAME}/.cache/conda"
     fi
+
+    # pip can recreate entry points with root ownership when the feature runs
+    # as root, which prevents the target user from updating Conda packages.
+    chown -R "${USERNAME}:conda" "${CONDA_DIR}"
+    chmod -R g+r+w "${CONDA_DIR}"
+    find "${CONDA_DIR}" -type d -print0 | xargs -n 1 -0 chmod g+s
 }
 
 # Install Conda if it's missing
